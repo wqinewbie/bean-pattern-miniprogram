@@ -1,11 +1,11 @@
-<view class="profile-page">
+<view class="profile-page {{creditMode ? 'profile-lightweight' : ''}}">
   <!-- 安全区域占位 -->
-  <view style="height: {{statusBarHeight}}px; width: 100%; background:#FFEBB5;"></view>
+  <view style="height: {{statusBarHeight}}px; width: 100%; background:#fff0de;"></view>
   
   <!-- 头部黄色区域 -->
   <view class="header-zone">
-    <view class="header-top">
-      <view class="bell-wrap" bindtap="onNotifications">
+    <view class="header-top"><text class="profile-page-title">我的</text>
+      <view class="bell-wrap" bindtap="onNotifications" role="button" aria-label="通知">
         <image class="bell-icon" src="/assets/icons/lucide-bell.svg" mode="aspectFit"/>
         <view class="bell-dot" wx:if="{{unreadCount > 0}}"></view>
       </view>
@@ -19,9 +19,9 @@
         <view class="avatar-edit">✎</view>
       </view>
       <view class="user-info">
-        <text class="user-name">{{userInfo.nickName || '魔法师小豆'}}</text>
+        <text class="user-name">{{isLoggedIn ? (userInfo.nickName || '拼豆用户') : '点击登录'}}</text>
         <view class="user-tags">
-          <text class="{{isVip ? 'tag-vip' : 'tag-normal'}}">{{isVip ? '✨ 至尊魔法会员' : '普通魔法学徒'}}</text>
+          <text class="{{isVip ? 'tag-vip' : 'tag-normal'}}">{{isLoggedIn ? (isVip ? '会员有效' : '普通用户') : '登录后保存与同步作品'}}</text>
           <text class="phone-tag" wx:if="{{phone}}">{{phone}}</text>
         </view>
       </view>
@@ -29,12 +29,12 @@
   </view>
 
   <!-- 统计卡片（悬浮）-->
-  <view class="stats-card">
+  <view wx:if="{{!creditMode}}" class="stats-card">
     <view class="stat-item" bindtap="onShowMagicPanel">
-      <text class="stat-num">{{magicCount}}</text>
+      <text class="stat-num">{{creditMode ? (creditWallet ? creditWallet.availableCredits : '—') : magicCount}}</text>
       <view class="stat-label-row">
         <image class="stat-icon" src="/assets/icons/lucide-wand2-purple.svg" mode="aspectFit"/>
-        <text class="stat-label">AI魔法</text>
+        <text class="stat-label">{{creditMode ? 'AI积分' : 'AI魔法'}}</text>
       </view>
     </view>
     <view class="stat-divider"></view>
@@ -61,10 +61,11 @@
     <view class="vip-card" bindtap="onVip">
       <view class="vip-glow"></view>
       <view class="vip-left">
-        <text class="vip-title">👑 {{isVip ? '至尊魔法会员' : '升级至尊魔法会员'}}</text>
-        <text class="vip-sub">纯净无广告·AI生图次数·定制化水印</text>
+        <text class="vip-title">{{creditMode ? '我的积分' : '✨ 我的积分与套餐'}}</text>
+        <text wx:if="{{creditMode}}" class="profile-credit-balance">{{creditWallet ? creditWallet.availableCredits : '—'}}<text class="profile-credit-unit"> 可用积分</text></text>
+        <text class="vip-sub">{{walletError ? '余额暂未读取，进入后可刷新' : '查看可用积分与使用说明'}}</text>
       </view>
-      <view class="vip-btn">立即开通</view>
+      <view class="vip-btn">查看积分</view>
     </view>
 
     <!-- 我的创作空间 -->
@@ -74,31 +75,31 @@
         <text class="section-title">我的创作中心</text>
       </view>
       <view class="action-grid">
-        <view class="action-item" bindtap="onGoMyPatterns">
+        <view class="action-item" id="profile-library" bindtap="onGoMyPatterns">
           <view class="action-icon-box action-icon-box--blue">
             <image class="action-svg" src="/assets/icons/lucide-folder-blue.svg" mode="aspectFit"/>
           </view>
-          <text class="action-label">图纸箱</text>
+          <text class="action-label">我的图纸</text>
         </view>
-        <view class="action-item" bindtap="onGoDraft">
+        <view class="action-item" id="profile-draft" bindtap="onGoDraft">
           <view class="action-icon-box action-icon-box--orange">
             <image class="action-svg" src="/assets/icons/lucide-file-text-orange.svg" mode="aspectFit"/>
           </view>
           <text class="action-label">草稿箱</text>
           <view wx:if="{{draftCount > 0}}" class="draft-badge">{{draftCount}}</view>
         </view>
-        <view class="action-item" bindtap="onGoHistory">
+        <view wx:if="{{!creditMode && !toolsOnlyRelease}}" class="action-item" bindtap="onGoHistory">
           <view class="action-icon-box action-icon-box--purple">
             <image class="action-svg" src="/assets/icons/lucide-wand2-purple.svg" mode="aspectFit"/>
           </view>
-          <text class="action-label">时光机</text>
+          <text class="action-label">生成历史</text>
         </view>
       </view>
     </view>
 
     <!-- 菜单列表 -->
     <view class="menu-card">
-      <view class="menu-item" bindtap="onOpenInvitePage">
+      <view wx:if="{{!creditMode}}" class="menu-item" bindtap="onOpenInvitePage">
         <view class="menu-left">
           <view class="menu-icon menu-icon--help"><image class="menu-svg" src="/assets/icons/lucide-star-yellow.svg" mode="aspectFit"/></view>
           <text class="menu-title">我的邀请码</text>
@@ -108,7 +109,7 @@
           <text class="menu-arrow">›</text>
         </view>
       </view>
-      <view class="menu-divider"></view>
+      <view wx:if="{{!creditMode}}" class="menu-divider"></view>
       <view class="menu-item" bindtap="onShowFeedback">
         <view class="menu-left">
           <view class="menu-icon menu-icon--help"><image class="menu-svg" src="/assets/icons/lucide-help-circle-green.svg" mode="aspectFit"/></view>
@@ -117,7 +118,7 @@
         <view class="menu-right"><text class="menu-arrow">›</text></view>
       </view>
       <view class="menu-divider"></view>
-      <view class="menu-item" bindtap="onShowSettings">
+      <view class="menu-item" id="profile-settings" bindtap="onShowSettings">
         <view class="menu-left">
           <view class="menu-icon menu-icon--settings"><image class="menu-svg" src="/assets/icons/lucide-settings-slate.svg" mode="aspectFit"/></view>
           <text class="menu-title">设置</text>
@@ -125,12 +126,38 @@
         <view class="menu-right"><text class="menu-arrow">›</text></view>
       </view>
       <view class="menu-divider"></view>
-      <view class="menu-item" bindtap="onShowPrivacy">
+      <view class="menu-item" id="profile-privacy" bindtap="onShowPrivacy">
         <view class="menu-left">
           <view class="menu-icon menu-icon--privacy"><image class="menu-svg" src="/assets/icons/lucide-shield-purple.svg" mode="aspectFit"/></view>
           <text class="menu-title">隐私政策</text>
         </view>
         <view class="menu-right"><text class="menu-arrow">›</text></view>
+      </view>
+      <view wx:if="{{creditMode}}" class="menu-divider"></view>
+      <view wx:if="{{creditMode}}" class="menu-item" id="profile-more" bindtap="onToggleLegacyTools">
+        <view class="menu-left">
+          <view class="menu-icon"><image class="menu-svg" src="/assets/icons/lucide-gift-red.svg" mode="aspectFit"/></view>
+          <text class="menu-title">其他功能</text>
+        </view>
+        <view class="menu-right"><text class="menu-arrow">{{showLegacyTools ? '⌃' : '›'}}</text></view>
+      </view>
+    </view>
+
+    <view wx:if="{{creditMode && showLegacyTools}}" class="section-card">
+      <view class="section-title-row"><view class="section-bar"></view><text class="section-title">礼包与活动</text></view>
+      <view class="action-grid">
+        <view id="profile-gift" class="action-item" bindtap="onShowGiftPanel">
+          <view class="action-icon-box action-icon-box--blue"><image class="action-svg" src="/assets/icons/lucide-gift-red.svg" mode="aspectFit"/></view>
+          <text class="action-label">我的礼包</text>
+        </view>
+        <view id="profile-tasks" class="action-item" bindtap="onShowTaskPanel">
+          <view class="action-icon-box action-icon-box--orange"><image class="action-svg" src="/assets/icons/lucide-star-yellow.svg" mode="aspectFit"/></view>
+          <text class="action-label">签到与任务</text>
+        </view>
+        <view id="profile-invite" class="action-item" bindtap="onOpenInvitePage">
+          <view class="action-icon-box action-icon-box--purple"><image class="action-svg" src="/assets/icons/lucide-wand2-purple.svg" mode="aspectFit"/></view>
+          <text class="action-label">邀请码</text>
+        </view>
       </view>
     </view>
 
@@ -141,16 +168,16 @@
   <view wx:if="{{showMagicPanel || showGiftPanel || showTaskPanel || showSettingsPanel}}" class="modal-mask" bindtap="onCloseAllPanels"></view>
 
   <!-- AI魔法弹框 -->
-  <magic-panel show="{{showMagicPanel}}" magicCount="{{magicCount}}" isVip="{{isVip}}" bind:close="onCloseAllPanels" bind:task="onShowTaskPanelFromMagic" bind:vip="onVip" bind:cards="onGoCards" />
+  <magic-panel show="{{showMagicPanel}}" creditMode="{{creditMode}}" creditWallet="{{creditWallet}}" creditLoading="{{creditLoading}}" walletError="{{walletError}}" magicCount="{{magicCount}}" isVip="{{isVip}}" bind:refresh="loadCreditWallet" bind:close="onCloseAllPanels" bind:task="onShowTaskPanelFromMagic" bind:vip="onVip" bind:cards="onGoCards" />
 
   <!-- 礼品包弹框 -->
   <gift-panel show="{{showGiftPanel}}" processing="{{processing}}" giftTabs="{{giftTabs}}" giftTab="{{giftTab}}" visibleGifts="{{visibleGifts}}" bind:close="onCloseAllPanels" bind:tabchange="onGiftTabChange" bind:use="onUseGift" />
 
   <!-- 任务中心弹框 -->
-  <task-panel show="{{showTaskPanel}}" processing="{{processing}}" taskActionProcessingCode="{{taskActionProcessingCode}}" checkinStatus="{{checkinStatus}}" tasks="{{tasks}}" bind:close="onCloseAllPanels" bind:checkin="onCheckin" bind:claim="onClaimCheckinReward" bind:dotask="onDoTask" />
+  <task-panel checkinLoading="{{checkinLoading}}" checkinLoaded="{{checkinLoaded}}" checkinError="{{checkinError}}" tasksLoading="{{tasksLoading}}" tasksError="{{tasksError}}" bind:retry="onShowTaskPanel" show="{{showTaskPanel}}" creditMode="{{creditMode}}" processing="{{processing}}" taskActionProcessingCode="{{taskActionProcessingCode}}" checkinStatus="{{checkinStatus}}" tasks="{{tasks}}" bind:close="onCloseAllPanels" bind:checkin="onCheckin" bind:claim="onClaimCheckinReward" bind:dotask="onDoTask" />
 
   <!-- 设置弹框 -->
   <settings-panel show="{{showSettingsPanel}}" isVip="{{isVip}}" watermarkEnabled="{{draftWatermarkEnabled}}" watermarkText="{{draftWatermarkText}}" bind:close="onCloseAllPanels" bind:watermarkchange="onWatermarkChange" bind:watermarktextchange="onWatermarkTextChange" bind:confirm="onConfirmSettings" bind:customtap="onCustomWatermarkTap" />
 
-  <login-modal id="login-modal" />
+  <login-modal id="login-modal" bind:loginsuccess="onLoginSuccess" />
 </view>

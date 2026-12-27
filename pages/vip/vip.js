@@ -1,16 +1,23 @@
 const request = require('../../utils/request');
 const vipApi = require('../../utils/vip-api');
-const { requireLogin, refreshWechatSession } = require('../../utils/profile-guard');
 const storage = require('../../utils/storage');
 const { getSafeAreaLayout } = require('../../utils/safe-area');
 const analytics = require('../../utils/analytics');
+const credits = require('../../utils/style-credits');
+const aiPassStore = require('../../utils/ai-pass-store');
 
 Page({
+  ...aiPassStore,
   data: {
     statusBarHeight: 44,
-    vipTab: 'vip',
+    vipTab: 'credits',
+    showCatalog: false, loggedIn: false,
+    creditWallet: null, creditPackages: [], creditUnitName: '金币', creditsPerYuan: null,
+    creditLoading: false, creditError: '', walletError: '', paymentEnabled: false,
+    aiPassPack: null, aiPassOrders: [], aiPassHasMore: false, aiPassCreationBlocked: true, aiPassLoading: false, aiPassBusy: false, aiPassMessage: '',
 
-    // VIP状?    isVip: false,
+    // 会员状态
+    isVip: false,
     vipExpireAt: null,
     aiQuota: 0,
 
@@ -19,11 +26,12 @@ Page({
     vipPackages: [],
     vipPackagesLoading: false,
 
-    // 次卡套餐（从后端获取?    selectedCardId: null,
+    // 次卡套餐（从后端获取）
+    selectedCardId: null,
     cardPackages: [],
     cardPackagesLoading: false,
 
-    // 优惠?    selectedCouponId: null,
+    // 优惠券
     selectedCouponId: null,
     availableCoupons: [],
     couponsLoading: false,
@@ -37,11 +45,14 @@ Page({
     ordersLoading: false,
     ordersPage: 1,
     ordersHasMore: true,
+    ordersLoaded: false, ordersError: '',
 
-    // 权益对比（从后端获取?    privileges: [],
+    // 权益对比（从后端获取）
+    privileges: [],
     privilegesLoading: false,
 
-    // 支付状?    isPaying: false,
+    // 临时 Beta 支付保持关闭
+    isPaying: false,
 
     // 当前选中套餐价格
     currentPrice: 0,
@@ -51,33 +62,58 @@ Page({
   },
 
   noop() {},
+  onToggleCatalog() { this.setData({ showCatalog: !this.data.showCatalog }); },
+  onAccountLogin() { require('../../utils/login-trigger').showLogin(() => this.onShow()); },
 
   onLoad(options) {
     this.calcSafeAreas();
-    this.loadVipInfo();
-
-    // 如果有传?tab 参数
-    if (options && options.tab) {
-      this.setData({ vipTab: options.tab });
-    }
-
-    // 如果有传?couponId 参数（从礼品包跳转）
-    if (options && options.couponId) {
-      this.setData({ selectedCouponId: parseInt(options.couponId) });
-    }
-
+    // Old membership/card deep links now land on the unified credit catalog.
+    this.setData({ vipTab: options && options.tab === 'orders' ? 'orders' : 'credits' });
   },
 
   onShow() {
+    this._creditVisible = true;
+    const owner = this.creditOwner();
+    this.setData({ loggedIn: !!owner, aiPassBusy: !!this._aiPassAction });
+    if (owner !== this._creditOwner) {
+      this._creditOwner = owner;
+      this.setData({ aiPassPack: null, aiPassOrders: [], aiPassHasMore: false, aiPassCreationBlocked: true, aiPassMessage: '' });
+      this._ordersEpoch = (this._ordersEpoch || 0) + 1;
+      this.setData({ creditWallet: null, creditPackages: [], orders: [], ordersLoading: false, ordersLoaded: false, ordersError: '', walletError: '', creditError: '' });
+    }
     analytics.track('recharge_center_view', {
       source: 'vip_page',
       is_vip: this.data.isVip
     });
-    this.loadVipInfo();
+    this.loadCreditCenter();
+    this.loadAiPassStore();
 
     if (this.data.vipTab === 'orders') {
       this.loadOrders(true);
     }
+  },
+
+  creditOwner() { return storage.get(storage.KEYS.SESSION_ID, ''); },
+  onHide() { this._creditVisible = false; this._creditEpoch = (this._creditEpoch || 0) + 1; this._ordersEpoch = (this._ordersEpoch || 0) + 1; this._aiPassLoad = (this._aiPassLoad || 0) + 1; this.setData({ creditLoading: false, ordersLoading: false, aiPassLoading: false }); },
+  onUnload() { this.onHide(); },
+  async loadCreditCenter() {
+    const owner = this.creditOwner();
+    const epoch = (this._creditEpoch || 0) + 1;
+    this._creditEpoch = epoch;
+    if (!owner) { this.setData({ creditWallet: null, creditPackages: [], creditError: '请登录后查看积分和套餐', creditLoading: false }); return; }
+    this.setData({ creditLoading: true, creditError: '', walletError: '' });
+    const results = await Promise.allSettled([vipApi.getCreditWallet(), vipApi.getCreditPackages()]);
+    if (!this._creditVisible || owner !== this.creditOwner() || epoch !== this._creditEpoch) return;
+    try {
+      if (results[0].status !== 'fulfilled') throw new Error('积分余额暂未读取，请刷新');
+      this.setData({ creditWallet: credits.normalizeWallet(results[0].value) });
+    } catch (_) { this.setData({ creditWallet: null, walletError: '积分余额暂未读取，请刷新' }); }
+    try {
+      if (results[1].status !== 'fulfilled') throw new Error('积分套餐暂未读取，请刷新');
+      const catalog = credits.normalizePackages(results[1].value);
+      this.setData({ creditPackages: catalog.packages, creditUnitName: catalog.unitName, creditsPerYuan: catalog.creditsPerYuan, paymentEnabled: false });
+    } catch (_) { this.setData({ creditPackages: [], creditError: '积分套餐暂未读取，请刷新' }); }
+    this.setData({ creditLoading: false });
   },
 
   calcSafeAreas() {
@@ -224,7 +260,8 @@ Page({
   },
 
   /**
-   * 加载可用优惠?   */
+   * 加载可用优惠券
+   */
   loadAvailableCoupons(category) {
     if (this.data.couponsLoading) return;
 
@@ -237,7 +274,7 @@ Page({
         const coupons = Array.isArray(data) ? data : [];
 
         // 格式化优惠券数据
-        // 后端 value = 折扣 * 10（如 9??90），recalculatePrice ?value/100 计算
+        // 后端 value 为百分比（如九折为 90），recalculatePrice 按 value/100 计算
         const formattedCoupons = coupons.map(coupon => {
           const rawValue = coupon.value || 0;
           const discountName = rawValue > 10 ? (rawValue / 10) + '' : rawValue + '';
@@ -285,7 +322,8 @@ Page({
   },
 
   /**
-   * 加载权益对比?   */
+   * 加载权益对比
+   */
   loadPrivileges() {
     if (this.data.privilegesLoading) return;
 
@@ -314,7 +352,7 @@ Page({
   },
 
   /**
-   * 格式化权益值，避免小程序页面直接展?true / false
+   * 格式化权益值，避免小程序页面直接展示 true / false
    */
   formatPrivilegeValue(value, valueType) {
     const normalized = String(value).toLowerCase();
@@ -339,13 +377,18 @@ Page({
       return;
     }
 
-    this.setData({ ordersLoading: true });
+    const owner = this.creditOwner();
+    if (!owner) { this.setData({ orders: [], ordersLoading: false, ordersLoaded: false, ordersError: '请登录后查看订单' }); return; }
+    const epoch = (this._ordersEpoch || 0) + 1;
+    this._ordersEpoch = epoch;
+    this.setData({ ordersLoading: true, ordersError: '' });
 
     vipApi.getOrderList({
       page: this.data.ordersPage,
       pageSize: 20
     })
       .then((data) => {
+        if (!this._creditVisible || owner !== this.creditOwner() || epoch !== this._ordersEpoch) return;
         const newOrders = Array.isArray(data) ? data : (data.list || []);
         const hasMore = Array.isArray(data) ? newOrders.length >= 20 : !!data.hasMore;
 
@@ -367,12 +410,12 @@ Page({
           orders: refresh ? formattedOrders : [...this.data.orders, ...formattedOrders],
           ordersPage: this.data.ordersPage + 1,
           ordersHasMore: hasMore,
-          ordersLoading: false
+          ordersLoading: false, ordersLoaded: true
         });
       })
       .catch((err) => {
-        console.error('加载订单列表失败', err);
-        this.setData({ ordersLoading: false });
+        if (!this._creditVisible || owner !== this.creditOwner() || epoch !== this._ordersEpoch) return;
+        this.setData({ ordersLoading: false, ordersError: '订单暂未读取，请刷新' });
         wx.showToast({ title: '加载订单失败', icon: 'none' });
       });
   },
@@ -390,19 +433,18 @@ Page({
   },
 
   /**
-   * 获取订单有效期文?   */
+   * 获取订单有效期文本
+   */
   getOrderValidity(order) {
-    if (order.productType === 'card' || order.productType === 'gift') {
-      return '永久有效';
-    }
     if (order.validityStart && order.validityEnd) {
       return `${order.validityStart} - ${order.validityEnd}`;
     }
-    return '-';
+    return '未提供有效期';
   },
 
   /**
-   * 获取订单状态文?   */
+   * 获取订单状态文本
+   */
   getOrderStatusText(status, deliverStatus) {
     if (status === 'PAID' && deliverStatus === 'SUCCESS') {
       return '已到账';
@@ -427,20 +469,10 @@ Page({
    * 切换Tab
    */
   onSwitchTab(e) {
-    const tab = e.currentTarget.dataset.tab;
-    this.setData({ selectedCouponIndex: 0 });
-    this.setData({ vipTab: tab, selectedCouponId: null, selectedCouponDescription: '不使用优惠券' });
-
-    if (tab === 'vip') {
-      this.loadVipPackages();
-      this.loadPrivileges();
-      this.loadAvailableCoupons('VIP');
-    } else if (tab === 'cards') {
-      this.loadCardPackages();
-      this.loadAvailableCoupons('CARD');
-    } else if (tab === 'orders') {
-      this.loadOrders(true);
-    }
+    const tab = e.currentTarget.dataset.tab === 'orders' ? 'orders' : 'credits';
+    this.setData({ vipTab: tab });
+    if (tab === 'orders') this.loadOrders(true);
+    else this.loadCreditCenter();
   },
 
   /**
@@ -505,7 +537,8 @@ Page({
   },
 
   /**
-   * 选择优惠?   */
+   * 选择优惠券
+   */
   _applyCouponIndex(index) {
     index = Number(index) || 0;
     if (index === 0) {
@@ -535,7 +568,8 @@ Page({
   },
 
   /**
-   * 重新计算价格（应用优惠券折扣?   */
+   * 重新计算展示价格（应用优惠券折扣）
+   */
   recalculatePrice() {
     const { selectedCouponId, availableCoupons, originalPrice } = this.data;
 
@@ -558,375 +592,55 @@ Page({
   },
 
   /**
-   * 支付按钮点击
+   * 临时 Beta 不创建支付订单，也不调用微信支付。
+   * 保留旧入口名称，直接调用同样只能收到关闭提示。
    */
-  onPay() {
-    if (!requireLogin({ mode: 'page' })) return;
-
-    if (this.data.isPaying) return;
-
-    if (this.data.vipTab === 'vip' && !this.data.selectedVipId) {
-      wx.showToast({ title: '暂无可购套餐', icon: 'none' });
-      return;
-    }
-
-    if (this.data.vipTab === 'cards' && !this.data.selectedCardId) {
-      wx.showToast({ title: '暂无可购套餐', icon: 'none' });
-      return;
-    }
-
-    wx.showLoading({ title: '准备支付...' });
-    refreshWechatSession()
-      .then(() => {
-        wx.hideLoading();
-        if (this.data.vipTab === 'vip') {
-          this.purchaseVip();
-        } else if (this.data.vipTab === 'cards') {
-          this.purchaseCard();
-        }
-      })
-      .catch((err) => {
-        wx.hideLoading();
-        console.error('刷新微信会话失败', err);
-        wx.showToast({ title: '登录状态刷新失败，请重试', icon: 'none' });
-      });
-  },
-
-  /**
-   * 购买会员
-   */
-  purchaseVip() {
-    const selectedPackage = this.data.vipPackages.find(p => p.id === this.data.selectedVipId);
-    if (!selectedPackage) {
-      wx.showToast({ title: '请选择套餐', icon: 'none' });
-      return;
-    }
-
-    this.setData({ isPaying: true });
-
-    vipApi.purchaseVip(selectedPackage.code, this.data.selectedCouponId)
-      .then((data) => {
-        const orderNo = data && data.orderNo;
-        const payment = data && data.payment;
-        const status = (payment && payment.status) || data.status;
-        if (!orderNo) {
-          throw new Error('创建订单失败');
-        }
-        analytics.track('payment_create_result', {
-          result: 'success',
-          order_id: orderNo,
-          product_type: 'vip',
-          amount: this.data.currentPrice
-        });
-        if (data.mock && status === 'PAID') {
-          this.setData({ isPaying: false });
-          wx.showToast({ title: '模拟支付成功', icon: 'success' });
-          analytics.track('payment_result', {
-            result: 'success',
-            order_id: orderNo,
-            amount: this.data.currentPrice,
-            product_type: 'vip'
-          }, { immediate: true });
-          setTimeout(() => this.loadVipInfo(), 500);
-          return;
-        }
-        const signData = payment && payment.signData;
-        const paySig = payment && payment.paySig;
-        const signature = payment && payment.signature;
-        const mode = (payment && payment.mode) || 'short_series_coin';
-        if (!signData || !paySig || !signature) {
-          this.setData({ isPaying: false });
-          wx.showModal({
-            title: 'Ѵ',
-            content: '֧ȱʧԺڶбԡ',
-            showCancel: false,
-            success: () => this.loadOrders(true)
-          });
-          return;
-        }
-        this.callVirtualPay(orderNo, { signData, paySig, signature, mode });
-      })
-      .catch((err) => {
-        this.setData({ isPaying: false });
-        wx.showToast({ title: err.message || '创建订单失败', icon: 'none' });
-        analytics.track('payment_create_result', {
-          result: 'fail',
-          fail_reason: 'server_error',
-          product_type: 'vip'
-        }, { immediate: true });
-      });
-  },
-
-  /**
-   * 购买次卡
-   */
-  purchaseCard() {
-    const selectedPackage = this.data.cardPackages.find(p => p.id === this.data.selectedCardId);
-    if (!selectedPackage) {
-      wx.showToast({ title: '请选择套餐', icon: 'none' });
-      return;
-    }
-
-    this.setData({ isPaying: true });
-
-    vipApi.purchaseCard(selectedPackage.code, this.data.selectedCouponId)
-      .then((data) => {
-        const orderNo = data && data.orderNo;
-        const payment = data && data.payment;
-        const status = (payment && payment.status) || data.status;
-        if (!orderNo) {
-          throw new Error('创建订单失败');
-        }
-        analytics.track('payment_create_result', {
-          result: 'success',
-          order_id: orderNo,
-          product_type: 'ai_card',
-          amount: this.data.currentPrice
-        });
-        if (data.mock && status === 'PAID') {
-          this.setData({ isPaying: false });
-          wx.showToast({ title: '模拟支付成功', icon: 'success' });
-          analytics.track('payment_result', {
-            result: 'success',
-            order_id: orderNo,
-            amount: this.data.currentPrice,
-            product_type: 'ai_card'
-          }, { immediate: true });
-          setTimeout(() => this.loadVipInfo(), 500);
-          return;
-        }
-        const signData = payment && payment.signData;
-        const paySig = payment && payment.paySig;
-        const signature = payment && payment.signature;
-        const mode = (payment && payment.mode) || 'short_series_coin';
-        if (!signData || !paySig || !signature) {
-          this.setData({ isPaying: false });
-          wx.showModal({
-            title: 'Ѵ',
-            content: '֧ȱʧԺڶбԡ',
-            showCancel: false,
-            success: () => this.loadOrders(true)
-          });
-          return;
-        }
-        this.callVirtualPay(orderNo, { signData, paySig, signature, mode });
-      })
-      .catch((err) => {
-        this.setData({ isPaying: false });
-        wx.showToast({ title: err.message || '创建订单失败', icon: 'none' });
-        analytics.track('payment_create_result', {
-          result: 'fail',
-          fail_reason: 'server_error',
-          product_type: 'ai_card'
-        }, { immediate: true });
-      });
-  },
-
-  /**
-   * 调用微信虚拟支付（米大师?   */
-  callVirtualPay(orderNo, payParams) {
-    if (typeof wx.requestVirtualPayment !== 'function') {
-      this.setData({ isPaying: false });
-      wx.showModal({
-        title: '暂不支持虚拟支付',
-        content: 'ǰ΢Ű汾л֧֧ʹֵ֧΢ſͻԡ',
-        showCancel: false
-      });
-      return;
-    }
-    const normalizedPayParams = this.normalizeVirtualPayParams(payParams);
-    wx.requestVirtualPayment({
-      signData: normalizedPayParams.signData,
-      paySig: normalizedPayParams.paySig,
-      signature: normalizedPayParams.signature,
-      mode: normalizedPayParams.mode,
-      success: () => {
-        wx.showLoading({ title: 'Ȩ淢', mask: true });
-        this.queryPaymentResultV2(orderNo);
-      },
-      fail: (err) => {
-        this.setData({ isPaying: false });
-        console.error('wx.requestVirtualPayment fail', {
-          orderNo,
-          err,
-          payParams: normalizedPayParams,
-          rawPayParams: payParams
-        });
-        if (err.errMsg && err.errMsg.indexOf('cancel') !== -1) {
-          wx.showToast({ title: '支付已取消', icon: 'none' });
-          analytics.track('payment_result', {
-            result: 'cancel',
-            fail_reason: 'payment_cancel',
-            order_id: orderNo,
-            product_type: this.data.vipTab === 'vip' ? 'vip' : 'ai_card'
-          }, { immediate: true });
-        } else {
-          const detail = err && (err.errMsg || err.errCode || JSON.stringify(err));
-          wx.showModal({
-            title: '支付失败',
-            content: detail ? String(detail).slice(0, 500) : 'Ժ',
-            showCancel: false
-          });
-          analytics.track('payment_result', {
-            result: 'fail',
-            fail_reason: 'payment_fail',
-            order_id: orderNo,
-            product_type: this.data.vipTab === 'vip' ? 'vip' : 'ai_card'
-          }, { immediate: true });
-        }
-      }
-    });
-  },
-
-  normalizeVirtualPayParams(payParams) {
-    let mode = payParams.mode || 'short_series_coin';
-    try {
-      const signData = JSON.parse(payParams.signData || '{}');
-      const hasGoodsFields = !!signData.productId && signData.goodsPrice !== undefined && signData.goodsPrice !== null;
-      if (!hasGoodsFields) {
-        mode = 'short_series_coin';
-      }
-    } catch (e) {
-      mode = mode || 'short_series_coin';
-    }
-    return {
-      ...payParams,
-      mode
-    };
-  },
-
-  /**
-   * 查询支付结果
-   */
-  queryPaymentResult(orderNo, retryCount = 0) {
-    const maxRetry = 5;
-    const retryDelay = 1000;
-
-    vipApi.queryOrderStatus(orderNo)
-      .then((data) => {
-        if (data.status === 'PAID') {
-          // 支付成功
-          this.setData({ isPaying: false });
-
-          wx.showToast({
-            title: '支付成功',
-            icon: 'success',
-            duration: 2000
-          });
-
-          // 刷新会员信息
-          setTimeout(() => {
-            this.loadVipInfo();
-          }, 500);
-
-        } else if (data.status === 'PENDING' && retryCount < maxRetry) {
-          // 还在处理中，继续轮询
-          setTimeout(() => {
-            this.queryPaymentResult(orderNo, retryCount + 1);
-          }, retryDelay);
-
-        } else {
-          this.setData({ isPaying: false });
-          wx.showToast({ title: '支付处理中，请稍后查看订单', icon: 'none' });
-        }
-      })
-      .catch((err) => {
-        this.setData({ isPaying: false });
-        wx.showToast({ title: '查询支付结果失败', icon: 'none' });
-      });
-  },
-
-  queryPaymentResultV2(orderNo, retryCount = 0) {
-    const maxRetry = 20;
-    const retryDelay = 1000;
-
-    vipApi.queryOrderStatus(orderNo)
-      .then((data) => {
-        const status = data.status;
-        const deliverStatus = data.deliverStatus;
-
-        if (status === 'PAID' && deliverStatus === 'SUCCESS') {
-          this.setData({ isPaying: false });
-          wx.hideLoading();
-          wx.showToast({ title: '购买成功', icon: 'success', duration: 2000 });
-          analytics.track('payment_result', {
-            result: 'success',
-            order_id: orderNo,
-            product_type: this.data.vipTab === 'vip' ? 'vip' : 'ai_card'
-          }, { immediate: true });
-          setTimeout(() => {
-            this.loadVipInfo();
-            this.loadOrders(true);
-          }, 500);
-          return;
-        }
-
-        if (status === 'PAID' && deliverStatus === 'FAILED') {
-          this.showEntitlementPendingModal('֧ɹ', 'ȨڴУϵͳԶԺˢȨ鿴');
-          return;
-        }
-
-        if ((status === 'PENDING' || status === 'PAID') && retryCount < maxRetry) {
-          setTimeout(() => {
-            this.queryPaymentResultV2(orderNo, retryCount + 1);
-          }, retryDelay);
-          return;
-        }
-
-        const title = status === 'PAID' ? '֧ɹ' : '֧';
-        const content = status === 'PAID'
-          ? 'ȨԺˣԺˢȨ鿴'
-          : '֧ȷУԺ鿴';
-        this.showEntitlementPendingModal(title, content);
-      })
-      .catch((err) => {
-        this.setData({ isPaying: false });
-        wx.hideLoading();
-        wx.showToast({ title: '查询支付结果失败', icon: 'none' });
-      });
-  },
-
-  showEntitlementPendingModal(title, content) {
+  showPaymentDisabled() {
     this.setData({ isPaying: false });
-    wx.hideLoading();
-    wx.showModal({
-      title,
-      content,
-      confirmText: '查看订单',
-      cancelText: '刷新权益',
-      success: (res) => {
-        if (res.confirm) {
-          this.setData({ vipTab: 'orders' });
-          this.loadOrders(true);
-        } else {
-          this.loadVipInfo();
-        }
-      }
-    });
+    wx.showToast({ title: '体验版期间支付暂未开放', icon: 'none' });
+  },
+
+  onPay() {
+    this.showPaymentDisabled();
+  },
+
+  purchaseVip() {
+    this.showPaymentDisabled();
+  },
+
+  purchaseCard() {
+    this.showPaymentDisabled();
+  },
+
+  callVirtualPay() {
+    this.showPaymentDisabled();
   },
 
   /**
-   * 分享小程?   */
+   * 分享小程序
+   */
   onShareAppMessage() {
     return {
-      title: '拼豆魔法?- 免费AI生成拼豆图纸',
-      path: '/pages/index/index',
-      imageUrl: '/images/share.jpg'
+      title: '拼豆魔法屋 · AI 生成体验版',
+      path: '/pages/convert/convert',
+      imageUrl: '/assets/icons/convert-icon-red-uhd.png'
     };
   },
 
   /**
-   * 订单列表滚动到底?   */
+   * 订单列表滚动到底部
+   */
   onOrdersScrollToLower() {
     if (this.data.vipTab === 'orders') {
       this.loadOrders(false);
     }
   },
+  onRefreshOrders() { this.loadOrders(true); },
 
   /**
    * 返回
    */
   onBack() {
-    wx.navigateBack();
+    wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/profile/profile' }) });
   },
 });

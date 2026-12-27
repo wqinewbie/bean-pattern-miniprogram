@@ -454,3 +454,16 @@
 .action-button.disabled::after {
   border: none;
 }
+
+.activity-page { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
+.activity-header { padding: 20px 16px; }
+.activity-title, .hero-title { font-size: 22px; line-height: 1.4; color: #3f3329; }
+.title-text { font-size: 18px; }
+.section-text, .rule-text, .hero-sub, .error-text { font-size: 14px; line-height: 1.75; color: #5c4f44; }
+.quota-text, .badge-text, .prize-desc, .countdown-tip, .gallery-tip { font-size: 12px; line-height: 1.6; color: #756557; }
+.action-bar { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); box-shadow: none; border-top: 1px solid #e7dccd; }
+.action-button, .retry-button { min-height: 44px; height: auto; font-size: 15px; padding: 12px 16px; line-height: 1.5; border-radius: 12px; }
+.action-button.active { background: #9a481e; box-shadow: none; }
+.action-button.disabled { color: #776f66; background: #eee8df; }
+.error-container { padding: 40px 20px; gap: 16px; }
+.error-container button { width: 100%; box-sizing: border-box; }

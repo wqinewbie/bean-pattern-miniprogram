@@ -1,7 +1,8 @@
 <view class="page review-page">
-  <page-nav-bar title="提交审核" bind:back="onBack"></page-nav-bar>
+  <page-nav-bar title="任务凭证" bind:back="onBack"></page-nav-bar>
 
-  <scroll-view scroll-y class="page-scroll">
+  <view wx:if="{{legacyDisabled}}" class="bp-state-card"><text class="bp-state-title">此任务暂未开放</text><text class="bp-state-copy">这是历史任务入口。当前体验版无需上传社交平台截图，不会提交审核或领取奖励。</text><button class="bp-primary" bindtap="onBack">返回上一页</button></view>
+  <scroll-view wx:else scroll-y class="page-scroll">
     <view class="page-body">
       <view class="top-banner">
         <view class="top-badge">审核凭证提交</view>
@@ -55,7 +56,7 @@
     </view>
   </scroll-view>
 
-  <view class="submit-bar" style="padding-bottom: calc({{bottomSafeHeight}}px + 24rpx);">
+  <view wx:if="{{!legacyDisabled}}" class="submit-bar" style="padding-bottom: calc({{bottomSafeHeight}}px + 24rpx);">
     <button class="submit-btn {{canSubmit && !submitting ? '' : 'submit-btn--disabled'}}" bindtap="onSubmit" loading="{{submitting}}" disabled="{{!canSubmit || submitting}}">提交审核</button>
   </view>
 </view>

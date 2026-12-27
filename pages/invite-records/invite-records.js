@@ -1,9 +1,13 @@
 const request = require('../../utils/request')
 const { getSafeAreaLayout } = require('../../utils/safe-area')
+const storage = require('../../utils/storage')
+const creditUi = require('../../utils/credit-ui')
 
 Page({
   data: {
     inviteCode: '',
+    loading: false, loadError: '',
+    creditMode: creditUi.creditMode,
     registeredCount: 0,
     paidCount: 0,
     records: [],
@@ -14,7 +18,6 @@ Page({
 
   onLoad() {
     this.calcNavTop()
-    this.loadData()
   },
 
   onShow() {
@@ -33,13 +36,23 @@ Page({
   },
 
   onBack() {
-    wx.navigateBack()
+    wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/profile/profile' }) })
   },
 
   loadData() {
-    request.get('/invite/records')
+    const owner = storage.get(storage.KEYS.SESSION_ID, '')
+    if (this._inviteOwner !== owner) {
+      this._inviteOwner = owner
+      this.setData({ inviteCode: '', registeredCount: 0, paidCount: 0, records: [] })
+    }
+    if (!owner) { this.setData({ loading: false, loadError: '请先登录后查看邀请记录' }); return }
+    const epoch = this._inviteRead = (this._inviteRead || 0) + 1
+    this.setData({ loading: true, loadError: '' })
+    return request.get('/invite/records')
       .then((data) => {
+        if (owner !== storage.get(storage.KEYS.SESSION_ID, '') || epoch !== this._inviteRead) return
         this.setData({
+          loading: false,
           inviteCode: data.inviteCode || '',
           registeredCount: data.registeredCount || 0,
           paidCount: data.paidCount || 0,
@@ -47,7 +60,8 @@ Page({
         })
       })
       .catch((err) => {
-        wx.showToast({ title: err.message || '加载失败', icon: 'none' })
+        if (owner !== storage.get(storage.KEYS.SESSION_ID, '') || epoch !== this._inviteRead) return
+        this.setData({ loading: false, loadError: '邀请记录暂未读取，请检查网络后重试' })
       })
   }
 })

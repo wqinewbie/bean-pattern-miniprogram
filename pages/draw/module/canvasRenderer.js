@@ -3,10 +3,12 @@ const {
   drawPixel,
   drawGridLineRects,
   drawCodeLayer,
+  canShowCellCodes,
   drawCheckerboard,
   drawCheckerCell,
   drawCoordinateFrame
 } = require('../../../utils/canvas2d/renderers/boardRenderer');
+const { createCellRects } = require('../../../utils/canvas2d/cellRects');
 
 class CanvasRenderer {
   constructor(options = {}) {
@@ -124,9 +126,7 @@ class CanvasRenderer {
     const width = Number(state.canvasWidth) || 0;
     const gridSize = Number(state.gridSize) || 0;
     if (!width || !gridSize) return false;
-    const cellSize = width / gridSize;
-    const visualCell = cellSize * Math.max(Number(state.canvasScale) || 1, 1);
-    return visualCell >= 6;
+    return canShowCellCodes(width / gridSize, Number(state.canvasScale) || 1);
   }
 
   _getGridCache(ctx, state) {
@@ -195,6 +195,7 @@ class CanvasRenderer {
     drawCodeLayer(codeCtx, {
       width,
       gridSize,
+      gridRows: state.gridRows || gridSize,
       viewScale,
       colorCodeMap,
       getCellColor: (row, col) => this._getCellColor(row, col, gridSize)
@@ -250,10 +251,12 @@ class CanvasRenderer {
 
     const cellSize = width / gridSize;
     ctx.clearRect(0, 0, boardWidth, boardHeight);
+    const cellRect = createCellRects(ctx, cellSize, boardInset);
     drawCoordinateFrame(ctx, {
       width,
       height,
       gridSize,
+      gridRows: state.gridRows || gridSize,
       inset: boardInset,
       viewScale: state.canvasScale || 1,
       dpr,
@@ -263,12 +266,12 @@ class CanvasRenderer {
       drawCheckerboard(ctx, width, height, gridSize, boardInset, boardInset);
     }
 
-    for (let row = 0; row < gridSize; row++) {
+    for (let row = 0; row < (state.gridRows || gridSize); row++) {
       for (let col = 0; col < gridSize; col++) {
         const color = this._getCellColor(row, col, gridSize);
         if (color === null || color === undefined || (state.backgroundImage && color === '#FFFFFF')) continue;
         ctx.fillStyle = color;
-        ctx.fillRect(boardInset + col * cellSize, boardInset + row * cellSize, cellSize, cellSize);
+        ctx.fillRect(...cellRect(col, row));
       }
     }
 
@@ -286,6 +289,7 @@ class CanvasRenderer {
     if (!ctx || !width || !gridSize) return false;
 
     const cellSize = width / gridSize;
+    const cellRect = createCellRects(ctx, cellSize, boardInset);
     cells.forEach((key) => {
       const [rowStr, colStr] = key.split(',');
       const row = parseInt(rowStr, 10);
@@ -294,7 +298,8 @@ class CanvasRenderer {
 
       const x = boardInset + col * cellSize;
       const y = boardInset + row * cellSize;
-      ctx.clearRect(x, y, cellSize, cellSize);
+      const rect = cellRect(col, row);
+      ctx.clearRect(...rect);
       if (!state.backgroundImage) {
         drawCheckerCell(ctx, x, y, cellSize);
       }
@@ -302,7 +307,7 @@ class CanvasRenderer {
       const color = this._getCellColor(row, col, gridSize);
       if (color === null || color === undefined || (state.backgroundImage && color === '#FFFFFF')) return;
       ctx.fillStyle = color;
-      ctx.fillRect(x, y, cellSize, cellSize);
+      ctx.fillRect(...rect);
     });
 
     return true;
@@ -316,16 +321,18 @@ class CanvasRenderer {
     const boardInset = Number(state.boardInset) || 0;
 
     let startRow = 0;
-    let endRow = gridSize;
+    let endRow = state.gridRows || gridSize;
     let startCol = 0;
     let endCol = gridSize;
 
     const cellSize = canvasWidth / gridSize;
     ctx.clearRect(0, 0, boardWidth, boardHeight);
+    const cellRect = createCellRects(ctx, cellSize, boardInset);
     drawCoordinateFrame(ctx, {
       width: canvasWidth,
       height: canvasHeight,
       gridSize,
+      gridRows: state.gridRows || gridSize,
       inset: boardInset,
       viewScale: state.canvasScale || 1,
       dpr: state.renderDpr || state.dpr || 1,
@@ -355,7 +362,7 @@ class CanvasRenderer {
 
         if (dominant) {
           ctx.fillStyle = dominant;
-          ctx.fillRect(boardInset + col * cellSize, boardInset + row * cellSize, cellSize * 2, cellSize * 2);
+          ctx.fillRect(...cellRect(col, row, Math.min(2, endCol - col), Math.min(2, endRow - row)));
         }
       }
     }
@@ -378,6 +385,7 @@ class CanvasRenderer {
         width: state.canvasWidth,
         height: state.canvasHeight,
         gridSize: state.gridSize,
+        gridRows: state.gridRows || state.gridSize,
         gridData,
         showGrid: state.showGrid,
         dpr: state.renderDpr || state.dpr || 1,
@@ -402,6 +410,7 @@ class CanvasRenderer {
         drawCodeLayer(ctx, {
           width: state.canvasWidth,
           gridSize: state.gridSize,
+        gridRows: state.gridRows || state.gridSize,
           viewScale: state.canvasScale || 1,
           colorCodeMap: this._getColorCodeMap(),
           getCellColor: (row, col) => this._getCellColor(row, col, state.gridSize)
@@ -453,6 +462,7 @@ class CanvasRenderer {
             width: state.canvasWidth,
             height: state.canvasHeight,
             gridSize: state.gridSize,
+        gridRows: state.gridRows || state.gridSize,
             gridData,
             showGrid: false,
             dpr: state.renderDpr || state.dpr || 1,
@@ -481,6 +491,7 @@ class CanvasRenderer {
           drawCodeLayer(textCtx, {
             width: state.canvasWidth,
             gridSize: state.gridSize,
+        gridRows: state.gridRows || state.gridSize,
             viewScale: state.canvasScale || 1,
             colorCodeMap: this._getColorCodeMap(),
             getCellColor: (row, col) => this._getCellColor(row, col, state.gridSize)
@@ -553,59 +564,20 @@ class CanvasRenderer {
       startCol: Math.max(0, Math.floor(contentLeft / cellSize)),
       endCol: Math.min(gridSize - 1, Math.ceil(contentRight / cellSize)),
       startRow: Math.max(0, Math.floor(contentTop / cellSize)),
-      endRow: Math.min(gridSize - 1, Math.ceil(contentBottom / cellSize))
+      endRow: Math.min((state.gridRows || gridSize) - 1, Math.ceil(contentBottom / cellSize))
     };
   }
 
   _drawViewportCodeLayer(ctx, state) {
-    const width = Number(state.canvasWidth) || 0;
-    const gridSize = Number(state.gridSize) || 0;
-    const colorCodeMap = this._getColorCodeMap();
-    if (!ctx || !width || !gridSize || !colorCodeMap) return;
-
-    const cellSize = width / gridSize;
-    const viewScale = Number(state.canvasScale) || 1;
-    const codes = Object.keys(colorCodeMap).map((key) => String(colorCodeMap[key] || ''));
-    const maxCodeLength = codes.reduce((max, code) => Math.max(max, code.length), 1);
-    const range = this._getVisibleCellRange(state);
-    const codeCfg = this._getViewportCodeConfig(cellSize, viewScale, maxCodeLength);
-    if (!codeCfg.show) return;
-
-    for (let row = range.startRow; row <= range.endRow; row++) {
-      for (let col = range.startCol; col <= range.endCol; col++) {
-        const color = this._getCellColor(row, col, gridSize);
-        if (!color) continue;
-        const normalizedColor = String(color).toUpperCase();
-        const code = colorCodeMap[normalizedColor];
-        if (!code) continue;
-        ctx.fillStyle = this._getCodeTextColor(normalizedColor);
-        ctx.font = `600 ${codeCfg.fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(code, col * cellSize + cellSize / 2, row * cellSize + cellSize / 2);
-      }
-    }
-  }
-
-  _getViewportCodeConfig(cellSize, viewScale, maxCodeLength) {
-    const scale = Math.max(Number(viewScale) || 1, 0.1);
-    const visualCell = cellSize * scale;
-    const show = visualCell >= 6;
-    const targetVisualFontSize = visualCell < 12 ? 7 : 12;
-    const maxByCell = visualCell * 0.58;
-    const maxByLength = visualCell / Math.max(1.2, maxCodeLength * 0.62);
-    const visualFontSize = Math.max(4.5, Math.min(targetVisualFontSize, maxByCell, maxByLength));
-    const fontSize = Math.max(1, Math.round((visualFontSize / scale) * 4) / 4);
-    return { show, fontSize };
-  }
-
-  _getCodeTextColor(hexColor) {
-    if (!hexColor || typeof hexColor !== 'string' || hexColor.length < 7) return '#222222';
-    const r = parseInt(hexColor.slice(1, 3), 16);
-    const g = parseInt(hexColor.slice(3, 5), 16);
-    const b = parseInt(hexColor.slice(5, 7), 16);
-    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return luminance > 0.62 ? '#222222' : '#FFFFFF';
+    drawCodeLayer(ctx, {
+      width: state.canvasWidth,
+      gridSize: state.gridSize,
+      gridRows: state.gridRows || state.gridSize,
+      viewScale: state.canvasScale || 1,
+      colorCodeMap: this._getColorCodeMap(),
+      getCellColor: (row, col) => this._getCellColor(row, col, state.gridSize),
+      range: this._getVisibleCellRange(state)
+    });
   }
 
   _renderViewportPixelLayer(ctx, gridData, state) {
@@ -623,6 +595,7 @@ class CanvasRenderer {
         width,
         height,
         gridSize,
+      gridRows: state.gridRows || gridSize,
         inset: boardInset,
         viewScale: state.canvasScale || 1,
         dpr: state.renderDpr || state.dpr || 1,
@@ -634,12 +607,13 @@ class CanvasRenderer {
 
       const cellSize = width / gridSize;
       const range = this._getVisibleCellRange(state);
+      const cellRect = createCellRects(ctx, cellSize, boardInset);
       for (let row = range.startRow; row <= range.endRow; row++) {
         for (let col = range.startCol; col <= range.endCol; col++) {
           const color = this._getCellColor(row, col, gridSize);
           if (color === null || color === undefined || (state.backgroundImage && color === '#FFFFFF')) continue;
           ctx.fillStyle = color;
-          ctx.fillRect(boardInset + col * cellSize, boardInset + row * cellSize, cellSize, cellSize);
+          ctx.fillRect(...cellRect(col, row));
         }
       }
     });
@@ -694,6 +668,7 @@ class CanvasRenderer {
 
     this._updatePixelCacheCells(state, this._dirtyCells);
 
+    const colorCodeMap = this._shouldRenderCodeLayer(state) ? this._getColorCodeMap() : null;
     this._dirtyCells.forEach((key) => {
       const [rowStr, colStr] = key.split(',');
       const row = parseInt(rowStr, 10);
@@ -704,6 +679,7 @@ class CanvasRenderer {
       drawPixel(ctx, {
         width: state.canvasWidth,
         gridSize: state.gridSize,
+        gridRows: state.gridRows || state.gridSize,
         row,
         col,
         color,
@@ -711,7 +687,7 @@ class CanvasRenderer {
         dpr: state.renderDpr || state.dpr || 1,
         hasBackground: !!state.backgroundImage,
         viewScale: state.canvasScale || 1,
-        colorCodeMap: this._getColorCodeMap(),
+        colorCodeMap,
         getCellColor: (r, c) => this._getCellColor(r, c, state.gridSize),
         boardInset: state.boardInset || 0
       });

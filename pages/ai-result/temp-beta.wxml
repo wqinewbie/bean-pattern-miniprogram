@@ -1,0 +1,98 @@
+<view class="beta-page" style="padding-top:{{betaTopInset}}px" wx:if="{{tempAiBeta}}">
+  <view class="beta-result-heading">
+    <button class="beta-result-back" bindtap="onBetaHistory" aria-label="返回我的图纸">‹ 返回</button>
+    <text class="beta-title">{{experiencePatternReady ? '我的拼豆图纸' : 'AI 设计预览'}}</text>
+  </view>
+  <text wx:if="{{betaError}}" class="beta-error">{{betaError}}</text>
+  <view wx:if="{{!aiImageUrl && !experiencePatternReady}}" class="beta-card journey-state">
+    <text class="beta-heading">{{settlementReviewRequired ? '结果待核对' : isGenerating ? '正在打开结果' : patternPollingPaused ? '已暂停自动查询' : patternRetryAllowed ? '图纸制作未完成' : (patternStatusLabel || '结果暂未显示')}}</text>
+    <text wx:if="{{creditLabel}}" class="beta-copy">{{creditLabel}}</text>
+    <text class="beta-copy">{{patternRetryAllowed ? '已保留转图原图，可免费再试一次。' : isGenerating ? '正在确认当前任务，请稍候。' : '已有任务会保留在我的图纸中，重试查看只读取原任务，生成用量不变。'}}</text>
+    <button wx:if="{{patternRetryAllowed}}" class="beta-button beta-button-primary" bindtap="onRetryBetaPattern" loading="{{patternRetrying}}" disabled="{{patternRetrying || isGenerating}}">免费重转图纸</button>
+    <button wx:if="{{!isGenerating && taskId}}" class="beta-button {{patternRetryAllowed ? '' : 'beta-button-primary'}}" bindtap="onRefreshBetaPattern">{{settlementReviewRequired || patternPollingPaused ? '刷新任务状态' : '重新查看结果'}}</button>
+  </view>
+  <view wx:if="{{aiImageUrl || experiencePatternReady}}" class="beta-card beta-pattern-card">
+    <view wx:if="{{experiencePatternReady}}" class="beta-row beta-media-tabs">
+      <button class="beta-button beta-choice {{activeImageTab === 0 ? 'beta-selected' : ''}}" data-index="{{0}}" bindtap="onImageTabChange">原图</button>
+      <button wx:if="{{aiImageUrl}}" class="beta-button beta-choice {{activeImageTab === 3 ? 'beta-selected' : ''}}" data-index="{{3}}" bindtap="onImageTabChange">AI 参考图</button>
+      <button class="beta-button beta-choice {{activeImageTab === 1 ? 'beta-selected' : ''}}" data-index="{{1}}" bindtap="onImageTabChange">效果图</button>
+      <button class="beta-button beta-choice {{activeImageTab === 2 ? 'beta-selected' : ''}}" data-index="{{2}}" bindtap="onImageTabChange">色号图</button>
+    </view>
+    <image wx:if="{{aiImageUrl && (!experiencePatternReady || activeImageTab === 3) && !betaImageErrors.ai}}" class="beta-image beta-pattern-image" src="{{aiImageUrl}}" data-kind="ai" data-src="{{aiImageUrl}}" data-attempt="{{betaImageAttempt}}" bindload="onBetaImageLoad" binderror="onBetaImageError" mode="aspectFit" bindtap="onBetaPreview" />
+    <image wx:if="{{experiencePatternReady && activeImageTab === 0 && originalImageUrl && !betaImageErrors.original}}" class="beta-image beta-pattern-image" src="{{originalImageUrl}}" data-kind="original" data-src="{{originalImageUrl}}" data-attempt="{{betaImageAttempt}}" bindload="onBetaImageLoad" binderror="onBetaImageError" mode="aspectFit" bindtap="onPreviewImage" />
+    <image wx:if="{{experiencePatternReady && activeImageTab === 1 && resultImageUrl && !betaImageErrors.effect}}" class="beta-image beta-pattern-image bead-effect-image" src="{{resultImageUrl}}" data-kind="effect" data-src="{{resultImageUrl}}" data-attempt="{{betaImageAttempt}}" bindload="onBetaImageLoad" binderror="onBetaImageError" mode="aspectFit" bindtap="onPreviewImage" />
+    <image wx:if="{{experiencePatternReady && activeImageTab === 2 && colorNumberImageUrl && !betaImageErrors.codes}}" class="beta-image beta-pattern-image" src="{{colorNumberImageUrl}}" data-kind="codes" data-src="{{colorNumberImageUrl}}" data-attempt="{{betaImageAttempt}}" bindload="onBetaImageLoad" binderror="onBetaImageError" mode="aspectFit" bindtap="onPreviewImage" />
+    <view wx:if="{{aiImageUrl && (!experiencePatternReady || activeImageTab === 3) && betaImageErrors.ai}}" class="beta-image-failure">
+      <text class="beta-error">AI 参考图暂时无法加载，请检查网络后重试。已有任务会保留。</text>
+      <button class="beta-button beta-image-retry" data-kind="ai" bindtap="onRetryBetaImage" disabled="{{isGenerating}}">重新显示图片</button>
+    </view>
+    <view wx:if="{{experiencePatternReady && activeImageTab === 0 && betaImageErrors.original}}" class="beta-image-failure">
+      <text class="beta-error">原图暂时无法加载，请检查网络后重试。图纸数据仍保留。</text>
+      <button class="beta-button beta-image-retry" data-kind="original" bindtap="onRetryBetaImage" disabled="{{isGenerating}}">重新显示图片</button>
+    </view>
+    <view wx:if="{{experiencePatternReady && ((activeImageTab === 1 && betaImageErrors.effect) || (activeImageTab === 2 && betaImageErrors.codes))}}" class="beta-image-failure">
+      <text class="beta-error">{{activeImageTab === 1 ? '效果图' : '色号图'}}暂时无法显示。图纸数据仍保留，重新显示只读取已有结果，生成用量不变。</text>
+      <button class="beta-button beta-image-retry" data-kind="{{activeImageTab === 1 ? 'effect' : 'codes'}}" bindtap="onRetryBetaImage" disabled="{{isGenerating}}">重新显示图片</button>
+    </view>
+    <text wx:if="{{experiencePatternReady && activeImageTab === 0}}" class="beta-small">{{originalImageUrl ? '上传原图（按确认的裁剪范围）' : '这条记录没有可查看的原图。'}}</text>
+    <button wx:if="{{patternInitialCompileAllowed}}" class="beta-button beta-button-primary" bindtap="onRetryBetaPattern" loading="{{patternRetrying}}" disabled="{{patternRetrying || isGenerating}}">制作拼豆图纸</button>
+    <text wx:if="{{patternInitialCompileAllowed}}" class="beta-small">用当前 AI 参考图制作，免费使用，不额外消耗生成次数或积分。</text>
+    <text wx:elif="{{patternCompilationDeferred}}" class="beta-small">这张参考图当前无法转成拼豆图纸，仍可查看已有参考图。</text>
+    <text wx:if="{{previewQualityRejected}}" class="beta-error">本次 AI 预览可能不适合制作图纸，建议换一张照片或重新生成。</text>
+    <text wx:if="{{activeImageTab > 0 && isGenerating}}" class="beta-copy">正在绘制图纸…</text>
+    <text wx:elif="{{activeImageTab > 0 && !patternPollingPaused && !experiencePatternReady && !patternCompilationDeferred && patternStatus !== 'PATTERN_READY'}}" class="beta-copy">{{patternStatus === 'PATTERN_COMPILING' ? '正在制作图纸，可先离开。' : '图纸未完成，已有 AI 预览保留在上方。'}}</text>
+    <text wx:if="{{experiencePatternReady && resultImageUrl && colorNumberImageUrl}}" class="flow-summary">{{patternGridWidth}} × {{patternGridHeight}} 格 · {{colorList.length}} 色 · {{totalBeads}} 颗</text>
+    <text wx:if="{{displayingPreviousPattern}}" class="beta-copy">当前预览为上一版图纸。</text>
+    <text class="flow-notice">AI 生成体验版，结果仅供参考，可能与原图存在差异。</text>
+    <view wx:if="{{experiencePatternReady && resultImageUrl && colorNumberImageUrl && !displayingPreviousPattern}}" class="flow-small-actions">
+      <text bindtap="onEnterEditMode">编辑图纸</text>
+      <text id="ai-result-rename" wx:if="{{boxId}}" bindtap="onRenameFlowPattern">重命名</text>
+    </view>
+    <view wx:if="{{boxId && experiencePatternReady && resultImageUrl && colorNumberImageUrl}}" class="flow-saved-location" bindtap="onManageFlowPatterns">✓ 已保存到我的图纸 · 点击查看</view>
+    <text wx:if="{{flowSaveError}}" class="flow-error">{{flowSaveError}}</text>
+    <view wx:if="{{flowSaveError}}" class="flow-small-actions"><text bindtap="onEnterImmersive">重试保存并开始</text><text bindtap="onManageFlowPatterns">管理我的图纸</text></view>
+    <text wx:if="{{patternPollingPaused}}" class="beta-copy">已暂停自动查询，刷新可查看任务的最新状态。</text>
+    <button wx:if="{{(patternPollingPaused || betaError) && !isGenerating}}" class="beta-button" bindtap="onRefreshBetaPattern">{{patternPollingPaused ? '刷新任务状态' : '重试显示'}}</button>
+    <button wx:if="{{patternRetryAllowed}}" class="beta-button" bindtap="onRetryBetaPattern" loading="{{patternRetrying}}" disabled="{{patternRetrying || isGenerating || patternResizeInProgress}}">免费重转图纸</button>
+    <text wx:if="{{patternRetryAllowed}}" class="beta-small">重转使用已有 AI 参考图，不额外消耗生成次数或积分。</text>
+    <text wx:elif="{{patternStatus === 'PATTERN_FAILED'}}" class="beta-small">这张图暂时无法重转。仍可查看已有 AI 参考图。</text>
+    <text wx:if="{{patternResizeInProgress && !patternPollingPaused}}" class="beta-copy">正在调整图纸，完成前保留上一次成功结果。</text>
+    <text wx:if="{{patternUpdateError}}" class="beta-error">{{patternUpdateError}}</text>
+    <text wx:if="{{patternUpdateError && patternAdaptiveRetryAllowed}}" class="beta-small">展开“{{aiImageUrl ? '生成详情与更多' : '图纸调整'}}”可免费重试图纸更新。</text>
+    <bead-kit id="material-kit" wx:if="{{experiencePatternReady && colorList.length && !displayingPreviousPattern}}" colors="{{colorList}}" total="{{totalBeads}}" brand="{{brand}}" />
+  </view>
+  <view id="ai-result-details" wx:if="{{aiImageUrl || (experiencePatternReady && patternAdaptiveRetryAllowed)}}" class="flow-details-toggle" bindtap="onToggleFlowDetails">{{aiImageUrl ? '生成详情与更多' : '图纸调整'}} {{showFlowDetails ? '收起' : '展开'}}</view>
+  <view wx:if="{{showFlowDetails && (aiImageUrl || (experiencePatternReady && patternAdaptiveRetryAllowed))}}" class="beta-card">
+    <text wx:if="{{styleName}}" class="beta-copy">生成风格：{{styleName}}</text>
+    <text wx:if="{{creditLabel}}" class="beta-copy">{{creditLabel}}</text>
+    <text class="beta-small">AI 参考图生成成功时结算本次用量；图纸修复使用已有结果，生成用量不变。</text>
+    <text wx:if="{{historySaved}}" class="beta-small">已记录到当前账号的我的图纸</text>
+    <block wx:if="{{aiImageUrl}}">
+      <button id="ai-result-reference" class="beta-button" bindtap="onBetaPreview">查看 AI 生成参考图</button>
+      <button id="ai-result-again" class="beta-button" bindtap="onBetaAgain">{{toolsOnlyRelease ? 'AI 生成尚未开放' : '用原图再做一张'}}</button>
+      <text class="beta-small">再次生成前会重新显示并确认本次用量。</text>
+    </block>
+    <button wx:if="{{patternAdaptiveRetryAllowed}}" class="beta-button" bindtap="onAdaptiveBetaPattern" loading="{{patternRetrying}}" disabled="{{displayingPreviousPattern || patternRetrying || isGenerating || patternResizeInProgress || patternStatus === 'PATTERN_COMPILING'}}">{{patternSizingMode === patternTargetSizingMode ? '更新图纸' : '按图片自动调整'}}</button>
+    <text wx:if="{{patternAdaptiveRetryAllowed}}" class="beta-small">使用已保留的转图原图，更新图纸免费。</text>
+    <view wx:if="{{feedbackEnabled && aiImageUrl}}">
+      <text class="beta-heading">体验反馈</text>
+      <view class="beta-row"><button wx:for="{{[1,2,3,4,5]}}" wx:key="*this" class="beta-button beta-choice beta-rating {{feedbackRating === item ? 'beta-selected' : ''}}" data-rating="{{item}}" bindtap="onFeedbackRating">{{item}} 分</button></view>
+      <textarea class="beta-textarea" placeholder="可选：哪里需要改进？请勿填写个人敏感信息" maxlength="500" value="{{feedbackComment}}" disabled="{{feedbackSending}}" bindinput="onFeedbackComment" />
+      <text wx:if="{{feedbackError}}" class="beta-error">{{feedbackError}}</text>
+      <button class="beta-button" loading="{{feedbackSending}}" disabled="{{feedbackSending || feedbackSent}}" bindtap="onSendBetaFeedback">{{feedbackSent ? '反馈已保存，谢谢' : '提交反馈'}}</button>
+    </view>
+  </view>
+  <button class="beta-button" bindtap="onBetaHistory">返回我的图纸</button>
+  <view class="bottom-actions" wx:if="{{experiencePatternReady && resultImageUrl && colorNumberImageUrl && !displayingPreviousPattern}}">
+    <view class="flow-fixed-actions">
+      <button class="flow-secondary-button" bindtap="onOpenSaveImages">保存到相册</button>
+      <button class="flow-main-button" bindtap="onPrimaryPatternAction" loading="{{savingToBox}}" disabled="{{savingToBox || !experiencePatternReady || isGenerating || patternResizeInProgress || patternRetrying}}">{{savingToBox ? '正在保存' : (boxId ? '开始拼豆' : '保存到我的图纸')}}</button>
+    </view>
+  </view>
+  <include src="../result/flow-panels.wxml" />
+  <view wx:if="{{showCanvas && experiencePatternReady}}" class="beta-hidden-canvas">
+    <bead-canvas2d id="resultCanvas2dComp" canvasId="resultCanvas2d" width="1024" height="1024" />
+    <bead-canvas2d id="patternCanvas2dComp" canvasId="patternCanvas2d" width="2048" height="2048" />
+  </view>
+  <login-modal id="login-modal" />
+</view>

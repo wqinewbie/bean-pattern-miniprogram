@@ -1,0 +1,29 @@
+.flow-sheet-mask{position:fixed;inset:0;background:rgba(62,39,35,.4);z-index:1100}.flow-sheet{position:fixed;left:0;right:0;bottom:0;z-index:1101;padding:36rpx 32rpx calc(30rpx + env(safe-area-inset-bottom));border-radius:36rpx 36rpx 0 0;background:#FFF9ED;color:#5D4037}.flow-sheet-title{display:block;font-size:36rpx;font-weight:800;margin-bottom:14rpx}.flow-sheet-copy{display:block;font-size:25rpx;margin-bottom:22rpx;color:#8D6E63}.flow-export-choice{padding:22rpx;margin:12rpx 0;border:2rpx solid #FFE0B2;background:white;border-radius:20rpx;font-size:28rpx}.flow-export-choice--selected{border-color:#FFB300;background:#FFF3CD}.flow-main-button{background:linear-gradient(135deg,#FFD54F,#FF9800);color:#5D4037;border:0;border-radius:24rpx;font-weight:700;margin-top:22rpx}.flow-secondary-button{background:white;color:#5D4037;border:1rpx solid #FFE0B2;border-radius:24rpx;margin-top:14rpx}.flow-name-input{background:white;border:2rpx solid #FFE0B2;border-radius:18rpx;padding:24rpx;margin:24rpx 0}.flow-error{display:block;font-size:25rpx;line-height:1.7;color:#BF360C;background:#FFF3E0;border-radius:16rpx;padding:20rpx;margin:14rpx 0}.flow-small-actions{display:flex;gap:24rpx;justify-content:center;padding:20rpx 0;color:#8D6E63;font-size:25rpx}.flow-summary{display:block;text-align:center;color:#5D4037;font-size:25rpx;margin:22rpx 0}.flow-notice{display:block;background:#F3E5F5;color:#7B1FA2;border-radius:20rpx;margin:18rpx 0;padding:20rpx;font-size:24rpx;line-height:1.7}.flow-details-toggle{color:#8D6E63;font-size:25rpx;text-align:center;padding:22rpx}.flow-fixed-actions{display:flex;gap:16rpx}.flow-fixed-actions button{flex:1;margin:0;font-size:29rpx}.flow-fixed-actions .flow-main-button{flex:1.4}
+
+.flow-notice,.flow-summary,.flow-small-actions,.flow-sheet-copy { font-size:12px; }
+.flow-error,.flow-export-choice,.flow-fixed-actions button { font-size:14px; }
+.flow-details-toggle { font-size:12px; min-height:44px; box-sizing:border-box; display:flex; align-items:center; justify-content:center; }
+.flow-small-actions text { min-height:44px; display:inline-flex; align-items:center; }
+
+
+/* Journey polish: shared result controls, readable text and short-screen sheets. */
+.flow-sheet { box-sizing:border-box; max-height:85vh; overflow-y:auto; background:var(--bp-bg,#fff9ef); padding:20px 20px calc(20px + env(safe-area-inset-bottom)); }
+.flow-sheet-title { font-size:22px; line-height:1.4; font-weight:700; color:var(--bp-text,#3f3329); }
+.flow-sheet-copy,.flow-notice { font-size:13px; line-height:1.65; color:var(--bp-muted,#756557); }
+.flow-main-button,.flow-secondary-button { min-height:44px; display:flex; align-items:center; justify-content:center; line-height:1.5; padding:10px 14px; font-size:15px; box-sizing:border-box; border-radius:12px; }
+.flow-main-button { background:var(--bp-accent,#9a481e); color:#fff; box-shadow:none; }
+.flow-secondary-button { background:var(--bp-surface,#fff); color:var(--bp-text,#3f3329); border:1px solid var(--bp-line,#e7dccd); }
+.flow-main-button[disabled] { background:#e1d5c8; color:#706257; }
+.flow-export-choice { min-height:44px; box-sizing:border-box; font-size:15px; line-height:1.5; padding:12px; border-color:var(--bp-line,#e7dccd); }
+.flow-export-choice--selected { border-color:var(--bp-accent,#9a481e); background:var(--bp-accent-soft,#fff0de); }
+.flow-small-actions { flex-wrap:wrap; gap:4px 16px; padding:4px 0; font-size:13px; color:var(--bp-accent,#9a481e); }
+.flow-small-actions text { min-height:44px; }
+.flow-summary { font-size:14px; line-height:1.6; color:var(--bp-text,#3f3329); }
+.flow-error { font-size:14px; line-height:1.6; color:var(--bp-danger,#b23b31); }
+.flow-details-toggle { font-size:14px; color:var(--bp-muted,#756557); }
+.flow-fixed-actions { align-items:stretch; }
+.flow-fixed-actions button { font-size:14px; min-width:0; white-space:normal; }
+.flow-fixed-actions .flow-main-button { flex:1.4; }
+.flow-saved-location { display:flex; align-items:center; justify-content:center; min-height:44px; padding:4px 12px; border-radius:12px; background:var(--bp-accent-soft,#fff0de); color:var(--bp-accent,#9a481e); font-size:13px; line-height:1.5; text-align:center; }
+.flow-name-input { min-height:44px; font-size:15px; box-sizing:border-box; padding:12px; }
+.journey-state { display:flex; flex-direction:column; gap:14px; margin:16px; }

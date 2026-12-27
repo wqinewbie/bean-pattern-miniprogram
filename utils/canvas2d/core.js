@@ -5,12 +5,17 @@ const INIT_RETRY_DELAY = 60;
 const INIT_TIMEOUT = 8000;
 
 function getDpr() {
-  try {
-    const deviceInfo = wx.getDeviceInfo ? wx.getDeviceInfo() : null;
-    return (deviceInfo && deviceInfo.pixelRatio) ? deviceInfo.pixelRatio : DEFAULT_DPR;
-  } catch (_) {
-    return DEFAULT_DPR;
+  // pixelRatio belongs to window information, not getDeviceInfo(). Use the
+  // legacy API only when the window API is unavailable or returns no valid DPR.
+  for (const name of ['getWindowInfo', 'getSystemInfoSync']) {
+    try {
+      if (typeof wx[name] !== 'function') continue;
+      const info = wx[name]();
+      const ratio = Number(info && info.pixelRatio);
+      if (Number.isFinite(ratio) && ratio >= DEFAULT_DPR) return ratio;
+    } catch (_) { /* Try the compatible information API before using DPR 1. */ }
   }
+  return DEFAULT_DPR;
 }
 
 function selectCanvasNode(component, selector, timeout) {

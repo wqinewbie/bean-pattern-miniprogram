@@ -134,3 +134,17 @@ page {
   font-weight: 800;
   color: #8C6B4B;
 }
+
+/* UI polish: readable text and stable surfaces. */
+.notifications-page { padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+.notification-card { border: 1px solid #e7dccd; border-radius: 16px; padding: 16px; box-shadow: none; min-height: 44px; }
+.notification-card--unread { border-color: #9a481e; }
+.notification-content { min-width: 0; }
+.notification-title { font-size: 16px; line-height: 1.5; word-break: break-word; }
+.notification-text { font-size: 14px; line-height: 1.7; color: #5c4f44; font-weight: 400; word-break: break-word; }
+.notification-time { font-size: 12px; color: #756557; font-weight: 400; }
+.notification-action { font-size: 13px; color: #9a481e; font-weight: 600; }
+.notifications-empty { padding: 40px 20px; }
+.notifications-empty-title { font-size: 18px; }
+.notifications-empty-icon { width: 80px; height: 80px; font-size: 36px; }
+.sub-empty { font-size: 14px; color: #756557; }

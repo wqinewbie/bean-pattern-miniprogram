@@ -62,13 +62,18 @@ function wxLoginCode() {
 }
 
 function refreshWechatSession() {
+  const identity = require('./account-identity'), before = identity.capture();
   return wxLoginCode()
-    .then((code) => request.post('/auth/login', { code }))
+    .then((code) => {
+      if (!identity.matches(before)) throw new Error('SESSION_CHANGED');
+      return request.post('/auth/login', { code });
+    })
     .then((ret) => {
+      if (!identity.matches(before)) throw new Error('SESSION_CHANGED');
       const sessionId = ret && ret.sessionId;
       if (!sessionId) throw new Error('NO_SESSION');
 
-      storage.set(storage.KEYS.SESSION_ID, sessionId);
+      require('./account-identity').acceptLogin(ret, sessionId);
       storage.set(storage.KEYS.EVER_REGISTERED, true);
       cacheProfile(ret.profile || {});
       return ret;
@@ -87,7 +92,13 @@ function ensureProfileComplete() {
       cacheProfile(profile || {});
       return true;
     })
-    .catch(() => true);
+    .catch((error) => {
+      // A failed identity/profile read cannot authorize the operation waiting on it.
+      if (!/UNAUTHORIZED|PROFILE_INCOMPLETE/.test(String(error && error.message || ''))) {
+        wx.showToast({ title: '账号信息暂未读取，请重试', icon: 'none' });
+      }
+      return false;
+    });
 }
 
 module.exports = {

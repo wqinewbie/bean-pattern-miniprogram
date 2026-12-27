@@ -1,4 +1,35 @@
 /* ai-generate.wxss */
+.compat-entry {
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 0 32rpx calc(32rpx + env(safe-area-inset-bottom));
+  background: #FFF9ED;
+}
+.compat-title {
+  display: block;
+  font-size: 34rpx;
+  line-height: 1.5;
+  font-weight: 700;
+  color: #4A3425;
+}
+.compat-copy {
+  display: block;
+  margin-top: 16rpx;
+  font-size: 28rpx;
+  line-height: 1.6;
+  color: #765F4E;
+}
+.compat-retry {
+  margin: 32rpx 0 0;
+  width: 100%;
+  padding: 22rpx 24rpx;
+  box-sizing: border-box;
+  border-radius: 20rpx;
+  background: #9F4C18;
+  color: #FFF;
+  font-size: 30rpx;
+  line-height: 1.5;
+}
 .container {
   background: #FFF9ED;
   min-height: 100vh;
@@ -821,3 +852,56 @@
 .adjust-confirm-icon {
   font-size: 22px;
 }
+@import "../../styles/temp-ai-beta.wxss";
+
+.adjust-modal--beta .adjust-body { min-height: 0; justify-content: center; }
+.adjust-modal--beta .adjust-spacer { display: none; }
+.adjust-modal--beta .adjust-footer-fixed { position: static; padding: 16px 20px calc(16px + env(safe-area-inset-bottom)); }
+.adjust-modal--beta .adjust-confirm-btn[disabled] { opacity: 0.6; }
+
+/* Lightweight creation flow; keep the established cream, warm brown and AI purple. */
+.flow-generate { background: #FFF9ED; color: #5D4037; padding: 32rpx 32rpx calc(180rpx + env(safe-area-inset-bottom)); }
+.flow-generate .beta-title { margin: 0; font-size: 42rpx; font-weight: 800; }
+.flow-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
+.flow-generate .beta-heading { margin: 0; font-size: 29rpx; font-weight: 800; }
+.flow-generate .beta-small { color: #746b62; font-size: 12px; }
+.flow-generate .beta-copy { color: #5D4037; font-size: 14px; }
+.flow-text-action { display: inline-flex; align-items: center; min-height: 44px; white-space: normal; color: #9C27B0; font-size: 25rpx; font-weight: 700; flex-shrink: 0; }
+.flow-mode-switch { display: flex; background: #FFFFFF; border: 3rpx solid #FFE8B7; border-radius: 999rpx; padding: 8rpx; margin-top: 28rpx; }
+.flow-mode { flex: 1; margin: 0; padding: 18rpx 10rpx; border-radius: 999rpx; text-align: center; background: transparent; color: #A1887F; font-size: 28rpx; font-weight: 800; line-height: 1.4; }
+.flow-mode::after, .flow-generate button::after { border: 0; }
+.flow-mode-active { background: #F3E5F5; color: #9C27B0; }
+.flow-intro { display: block; color: #A1887F; font-size: 25rpx; margin: 20rpx 4rpx; }
+.flow-generate .beta-card { margin: 24rpx 0; padding: 24rpx; background: #FFFFFF; border: 3rpx solid #FFE8B7; border-radius: 36rpx; box-shadow: 0 6rpx 0 rgba(255,213,79,.10); }
+.flow-generate .beta-image { height: 440rpx; border-radius: 24rpx; background: #FFF9ED; }
+.flow-empty-image { height: 360rpx; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12rpx; background: #FCF6FD; border: 3rpx dashed #CE93D8; border-radius: 24rpx; margin-bottom: 18rpx; }
+.flow-upload-symbol { color: #9C27B0; font-size: 64rpx; line-height: 1; }
+.flow-empty-title { color: #5D4037; font-size: 32rpx; font-weight: 800; }
+.flow-image-actions { display: flex; justify-content: center; gap: 32rpx; padding: 12rpx 0; }
+.flow-text-button { min-height: 44px; margin: 0; padding: 8rpx; background: transparent; color: #9C27B0; font-size: 25rpx; line-height: 1.7; }
+.flow-generate .beta-styles { display: flex; flex-wrap: nowrap; gap: 12rpx; margin-top: 22rpx; }
+.flow-generate .beta-style { flex: 1; min-width: 0; padding: 14rpx 6rpx; margin: 0; background: #FFF9ED; color: #5D4037; border: 3rpx solid transparent; border-radius: 24rpx; line-height: 1.6; }
+.flow-generate .beta-selected { background: #F3E5F5; border-color: #CE93D8; color: #9C27B0; }
+.flow-style-symbol { display: flex; align-items: center; justify-content: center; height: 94rpx; width: 100%; color: #AB47BC; font-size: 62rpx; }
+.flow-style-cartoon { color: #EF8B99; }
+.flow-style-retro_pixel { color: #FFA726; }
+.flow-generate .beta-style-title { font-size: 25rpx; font-weight: 800; }
+.flow-generate .beta-style-price { font-size: 21rpx; }
+.flow-generate .flow-confirm-card { border-color: #E1BEE7; }
+.flow-quote-price { color: #9C27B0; font-size: 30rpx; font-weight: 800; }
+.flow-generate .beta-consent { color: #5D4037; font-size: 24rpx; margin: 18rpx 0; }
+.flow-generate .beta-consent checkbox { flex-shrink: 0; margin-left: -8rpx; }
+.flow-quote-status { display: block; color: #9C27B0; background: #F3E5F5; padding: 16rpx; margin-top: 18rpx; border-radius: 18rpx; font-size: 24rpx; }
+.flow-settlement { margin-top: 20rpx; }
+.flow-inline-error { display: flex; justify-content: space-between; gap: 16rpx; padding: 16rpx 0; color: #C45454; font-size: 24rpx; }
+.flow-preview-note { padding: 4rpx 8rpx 20rpx; text-align: center; }
+.flow-processing-note { padding: 0 8rpx 24rpx; text-align: center; }
+.flow-processing-note > .flow-text-action { display: inline-block; margin-top: 8rpx; font-size: 23rpx; }
+.flow-processing-details { margin-top: 16rpx; padding: 20rpx; border-radius: 24rpx; background: #FFFFFF; text-align: left; }
+.flow-processing-details .flow-text-action { display: block; margin-top: 16rpx; }
+.flow-recovery { padding: 12rpx 8rpx 24rpx; }
+.flow-primary-bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 20rpx 32rpx calc(20rpx + env(safe-area-inset-bottom)); background: #FFF9ED; border-top: 2rpx solid #FFE8B7; z-index: 40; }
+.flow-generate .beta-button-primary { display: block; box-sizing: border-box; width: 100%; margin: 0; padding: 24rpx 12rpx; border-radius: 999rpx; line-height: 1.4; font-size: 30rpx; font-weight: 800; color: #5D4037; background: linear-gradient(135deg, #FFD54F 0%, #FF9800 100%); box-shadow: 0 6rpx 0 #E5A136; }
+.flow-generate button[disabled] { opacity: .5; }
+.flow-generate .beta-button-primary[disabled] { opacity: 1; color: #795548; background: #EFE6D7; box-shadow: none; }
+.adjust-modal--beta .adjust-confirm-btn { color: #5D4037; background: linear-gradient(135deg, #FFD54F, #FF9800); border-bottom-color: #E5A136; box-shadow: 0 8px 20px rgba(255,152,0,.15); }

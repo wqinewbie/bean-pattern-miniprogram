@@ -1,133 +1,78 @@
-// 沉浸式拼豆选择页面 - 从图纸箱选择图纸
+// Compatibility entry for choosing a saved pattern; membership and quota are read-only.
 const request = require('../../utils/request');
-const { hasSession } = require('../../utils/profile-guard');
+const storage = require('../../utils/storage');
 const loginTrigger = require('../../utils/login-trigger');
-const { API_BASE_URL } = require('../../utils/config');
-
-function resolveImageUrl(url) {
-  if (!url) return '';
-  url = String(url).trim();
-  if (!url) return '';
-  if (url.startsWith('wxfile://')) return '';
-  if (/^https?:\/\//i.test(url)) return url;
-  return API_BASE_URL.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
-}
+const navigation = require('../../utils/flow-navigation');
+const { safeUrl } = require('../../utils/flow-library');
+const { API_BASE_URL, TOOLS_ONLY_RELEASE } = require('../../utils/config');
+const session = () => storage.get(storage.KEYS.SESSION_ID, '');
 
 Page({
   data: {
-    patterns: [],
-    loading: true,
-    loadingMore: false,
-    hasMore: true,
-    page: 1,
-    pageSize: 20,
-    total: 0,
-    statusBarHeight: 44,
+    toolsOnlyRelease: TOOLS_ONLY_RELEASE === true,
+    patterns: [], loading: false, loadingMore: false, hasMore: false,
+    page: 1, pageSize: 20, total: 0, loggedIn: false, loadError: '', statusBarHeight: 44
   },
-
   onLoad() {
-    const info = wx.getSystemInfoSync();
-    const statusBarHeight = info.statusBarHeight || 44;
-    this.setData({ statusBarHeight });
-    this.loadPatterns(true);
+    this._epoch = 0;
+    const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+    this.setData({ statusBarHeight: info.statusBarHeight || 24 });
   },
-
-  onShow() {
-    this.loadPatterns(true);
+  onShow() { this._visible = true; return this.loadPatterns(true); },
+  onHide() { this._visible = false; ++this._epoch; },
+  onUnload() { this._destroyed = true; this.onHide(); },
+  current(owner, epoch) {
+    return !this._destroyed && this._visible && !!owner && owner === session() && epoch === this._epoch;
   },
-
-  onReachBottom() {
-    this.loadPatterns(false);
+  onLogin() {
+    loginTrigger.showLogin(() => { if (this._visible && !this._destroyed) this.loadPatterns(true); });
   },
-
-  onPullDownRefresh() {
-    this.loadPatterns(true).finally(() => {
-      wx.stopPullDownRefresh();
-    });
-  },
-
-  loadPatterns(reset) {
+  onReachBottom() { return this.loadPatterns(false); },
+  onPullDownRefresh() { return this.loadPatterns(true).finally(() => wx.stopPullDownRefresh()); },
+  async loadPatterns(reset = false) {
+    if (!reset && (!this.data.hasMore || this.data.loading || this.data.loadingMore)) return;
+    const owner = session(), epoch = ++this._epoch;
     if (reset) {
-      this.setData({ page: 1, patterns: [], hasMore: true, loading: true });
-    } else {
-      if (!this.data.hasMore || this.data.loadingMore) return Promise.resolve();
-      this.setData({ loadingMore: true });
+      this.setData({ page: 1, patterns: [], hasMore: true, loading: !!owner, total: 0 });
+      this._owner = owner;
     }
-
-    if (!hasSession()) {
-      wx.showToast({ title: '请先登录', icon: 'none' });
-      loginTrigger.showLogin();
-      this.setData({ loading: false, loadingMore: false });
-      return Promise.resolve();
-    }
-
-    return request.get('/box/list', {
-      page: this.data.page,
-      pageSize: this.data.pageSize
-    })
-      .then((data) => {
-        const list = (data && data.list) || data;
-        const newItems = (Array.isArray(list) ? list : []).map(item => {
-          const resolvedCoverUrl = resolveImageUrl(item.coverUrl || item.sourceUrl || '');
-          return {
-            id: item.id,
-            name: item.name || ('图纸#' + item.id),
-            gridSize: item.gridSize || 32,
-            colorCount: item.colorCount || 0,
-            brand: item.brand || 'MARD',
-            coverUrl: resolvedCoverUrl,
-            createdAt: item.createdAt,
-          };
-        });
-
-        const patterns = reset ? newItems : [...this.data.patterns, ...newItems];
-
-        this.setData({
-          patterns,
-          page: this.data.page + 1,
-          hasMore: data.hasMore !== false,
-          total: data.total || 0,
-          loading: false,
-          loadingMore: false
-        });
-      })
-      .catch((err) => {
-        console.error('加载图纸失败:', err);
-        wx.showToast({ title: '加载失败', icon: 'none' });
-        this.setData({ loading: false, loadingMore: false });
-      });
-  },
-
-  onSelectPattern(e) {
-    const item = e.currentTarget.dataset.item;
-
-    if (!item || !item.id) {
-      wx.showToast({ title: '图纸数据错误', icon: 'none' });
+    if (!owner) {
+      this.setData({ patterns: [], loading: false, loadingMore: false, loggedIn: false, hasMore: false, loadError: '' });
       return;
     }
-
-    wx.navigateTo({
-      url: `/pages/focus-mode/focus-mode?boxId=${item.id}`
-    });
+    const current = () => this.current(owner, epoch), page = this.data.page;
+    this.setData({ loggedIn: true, loadingMore: !reset, loadError: '' });
+    try {
+      const data = await request.forOwner(owner, current).get('/box/list', { page, pageSize: this.data.pageSize });
+      if (!current()) return;
+      const list = Array.isArray(data) ? data : Array.isArray(data && data.list) ? data.list : [];
+      const newItems = list.map(item => ({
+        id: item.id, name: item.name || '未命名图纸', gridSize: item.gridSize || 32,
+        colorCount: item.colorCount || 0, brand: item.brand || 'MARD',
+        coverUrl: safeUrl(item.coverUrl || item.sourceUrl, API_BASE_URL), createdAt: item.createdAt
+      }));
+      const rows = new Map((reset ? [] : this.data.patterns).map(item => [String(item.id), item]));
+      newItems.forEach(item => rows.set(String(item.id), item));
+      this.setData({ patterns: [...rows.values()], page: page + 1,
+        hasMore: !!(data && data.hasMore === true && list.length), total: Number(data && data.total) || rows.size,
+        loading: false, loadingMore: false });
+    } catch (_) {
+      if (!this._destroyed && this._visible && owner === this._owner && !session()) { this.loadPatterns(true); return; }
+      if (current()) this.setData({ loading: false, loadingMore: false, loadError: '图纸暂时未能加载，请检查网络后重试。' });
+    }
   },
-
-  onBack() {
-    wx.navigateBack({
-      fail: () => {
-        wx.switchTab({ url: '/pages/index/index' });
-      }
-    });
+  onRetry() { return this.loadPatterns(!this.data.patterns.length); },
+  onSelectPattern(e) {
+    if (this._owner !== session() || !this._visible) return;
+    const id = String(e.currentTarget.dataset.item && e.currentTarget.dataset.item.id || '');
+    if (!this.data.patterns.some(item => String(item.id) === id)) return;
+    navigation.open('/pages/focus-mode/focus-mode?boxId=' + encodeURIComponent(id));
   },
-
-  onGoConvert() {
-    wx.switchTab({ url: '/pages/convert/convert' });
-  },
-
+  onBack() { wx.navigateBack({ fail: () => navigation.open('/pages/my-patterns/my-patterns') }); },
+  onGoConvert() { navigation.open('/pages/convert/convert'); },
   onGoAI() {
-    wx.switchTab({ url: '/pages/ai-generate/ai-generate' });
+    if (this.data.toolsOnlyRelease) { wx.showToast({ title: 'AI 生成尚未开放，请先使用图片转图纸', icon: 'none' }); return; }
+    navigation.open('/pages/ai-generate/ai-generate');
   },
-
-  onGoDraw() {
-    wx.navigateTo({ url: '/pages/draw/draw' });
-  }
+  onGoDraw() { navigation.open('/pages/draw/draw'); }
 });

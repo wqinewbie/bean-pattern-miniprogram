@@ -1,3 +1,11 @@
+const { indexSavedMaterials } = require('../../utils/material-color');
+const { readableMappedGrid } = require('../../utils/flow-library');
+const { wireId } = require('../../utils/save-protocol');
+const patternOp = require('../../utils/pattern-operation');
+const flow = require('../../utils/flow-pattern-actions');
+const flowNavigation = require('../../utils/flow-navigation');
+// Image URLs, user content and native paths are excluded from production logs.
+const diagnostics = { log() {}, warn() {}, error() {} };
 const request = require('../../utils/request');
 const { ensureProfileComplete } = require('../../utils/profile-guard');
 const { getSafeAreaLayout } = require('../../utils/safe-area');
@@ -9,7 +17,7 @@ const { waitCanvas2dReady } = require('../../utils/canvas2d/controller');
 const { init2dCanvas, resize2dCanvas } = require('../../utils/canvas2d/core');
 const { exportCanvasToTempFilePath } = require('../../utils/canvas2d/export');
 const { previewSize, patternBoardSize, resultExportSize, patternExportSize, previewExportSize } = require('../../utils/canvas2d/size-strategies');
-const { isTempPath, isValidRemoteUrl, needsUpload, getPathType } = require('../../utils/path-helper');
+const { isTempPath, getPathType } = require('../../utils/path-helper');
 const { generatePatternName } = require('../../utils/name-helper');
 const { getWatermarkConfig } = require('../../utils/watermark-helper');
 const { showCapacityFullIfNeeded, showRequestErrorToast } = require('../../utils/capacity-toast');
@@ -54,59 +62,7 @@ async function getCanvas2d(pageInstance, canvasId, width, height) {
   return result;
 }
 
-/**
- * 上传本地临时图片到服务器 COS，返回公开 URL。
- * 如果已经是远程 COS URL，直接返回；如果是临时路径，上传后返回 COS URL。
- * 上传失败时返回空字符串，确保只有 COS URL 才会被保存。
- */
-function uploadImageIfNeeded(url) {
-  console.log('[result] uploadImageIfNeeded 接收到的参数', {
-    'url': url,
-    'url.length': url ? url.length : 0,
-    'typeof url': typeof url
-  });
-
-  return new Promise((resolve) => {
-    const shouldUpload = needsUpload(url);
-    const isRemoteUrl = isValidRemoteUrl(url);
-    const pathType = getPathType(url);
-
-    console.log('[result] uploadImageIfNeeded check', {
-      url: url ? url.slice(0, 100) : '',
-      pathType,
-      shouldUpload,
-      isRemoteUrl
-    });
-
-    // 如果已经是有效的远程 URL（COS URL），直接返回
-    if (isRemoteUrl && !shouldUpload) {
-      resolve(url);
-      return;
-    }
-
-    // 如果不需要上传也不是远程 URL，返回空字符串
-    if (!shouldUpload) {
-      resolve('');
-      return;
-    }
-
-    // 上传临时文件到 COS
-    console.log('[result] uploadImageIfNeeded start upload');
-
-    request.uploadImage(url)
-      .then(data => {
-        const cosUrl = data.imageUrl || data.originalUrl || '';
-        console.log('[result] uploadImageIfNeeded success, COS URL:', cosUrl);
-        resolve(cosUrl);
-      })
-      .catch(err => {
-        console.error('[result] uploadImageIfNeeded failed', err);
-        resolve('');
-      });
-  });
-}
-
-Page({
+Page(patternOp.withOwner({
   data: {
     // 旧参数（兼容）
     taskId: null,
@@ -160,6 +116,9 @@ Page({
 
     // 2D Canvas
     canvas2dReadyMap: {},
+    resultRasterDocument: 0,
+    rasterState: { result: '', pattern: '' },
+    rasterVersions: { result: 0, pattern: 0 },
 
     // 结果页内置生成遮罩
     showGeneratingOverlay: false,
@@ -170,9 +129,11 @@ Page({
   },
 
   onLoad(options) {
-    console.log('=== result.js onLoad ===');
-    console.log('options:', options);
-    console.log('[result] onLoad route flags', {
+    this._resultSaveProtocolIdentity = null;
+    this._resultSaveRouteIdentity = options && (options.resultToken || options.storageKey) || '';
+    diagnostics.log('=== result.js onLoad ===');
+    diagnostics.log('options:', options);
+    diagnostics.log('[result] onLoad route flags', {
       fromGlobal: options && options.fromGlobal,
       fromPatternBox: options && options.fromPatternBox,
       boxId: options && options.boxId,
@@ -197,6 +158,10 @@ Page({
       });
     }
     const mode = String((options && options.mode) || '').toLowerCase();
+    if (appConfig.USE_STABLE_PATTERN_V1 && generateNow && mode === 'ai') {
+      this.setData({ isHydrated: true, resultInitialLoading: false, stableConversionError: '请从 AI 生成体验版入口查看自己的任务。' });
+      return;
+    }
     if (generateNow && (mode === 'ai' || mode === 'image')) {
       this.startGenerateFlow(options);
       return;
@@ -214,6 +179,17 @@ Page({
       mirrorOn: mirrorOnOption
     } = options;
 
+    // Stable V1 never consumes an unowned global cache or private image URLs
+    // supplied by an old result link. Saved entries are re-authorized by ID.
+    if (appConfig.USE_STABLE_PATTERN_V1) {
+      if (boxId || historyId || draftId) {
+        this.loadDataFromServer(boxId, historyId, draftId, options, '', '', '', '');
+      } else {
+        this.setData({ isHydrated: true, resultInitialLoading: false, stableConversionError: '图纸链接已失效，请从自己的记录重新打开。' });
+      }
+      return;
+    }
+
     // 保存预渲染图片到 data
     const preRenderedPattern = renderedPatternUrl ? decodeURIComponent(renderedPatternUrl) : '';
     const preRenderedResult = renderedResultUrl ? decodeURIComponent(renderedResultUrl) : '';
@@ -229,20 +205,20 @@ Page({
     const app = getApp();
     const globalMap = app && app.globalData ? (app.globalData.resultDataMap || {}) : {};
     const mapDataByToken = routeResultToken ? globalMap[routeResultToken] : null;
-    let storageDataByToken = null;
+    let storedResult = null;
     if (routeResultToken && !mapDataByToken) {
       try {
-        storageDataByToken = storage.getJSON('resultData:' + routeResultToken, null);
+        storedResult = storage.getJSON('resultData:' + routeResultToken, null);
       } catch (e) {
-        storageDataByToken = null;
+        storedResult = null;
       }
     }
     const pendingData = app && app.globalData ? app.globalData.pendingResultData : null;
     const pendingResultToken = pendingData && pendingData.resultToken ? String(pendingData.resultToken) : '';
     const pendingTokenMatched = !!(routeResultToken && pendingResultToken && pendingResultToken === routeResultToken);
-    const globalData = mapDataByToken || storageDataByToken || (pendingTokenMatched ? pendingData : null);
+    const globalData = mapDataByToken || storedResult || (pendingTokenMatched ? pendingData : null);
     const globalResultToken = globalData && globalData.resultToken ? String(globalData.resultToken) : '';
-    const canUseGlobalData = !!globalData && (
+    const canUseGlobalData = !!globalData && patternOp.currentHandoff(routeResultToken || globalResultToken) && (
       (routeResultToken && globalResultToken && globalResultToken === routeResultToken) ||
       (!routeResultToken && !!fromGlobal) ||
       (!routeResultToken && historyId && globalData.historyId && String(globalData.historyId) === String(historyId)) ||
@@ -255,10 +231,10 @@ Page({
       if (globalData.mirrorOn === undefined) {
         globalData.mirrorOn = mirrorOn;
       }
-      console.log('[result] load from global memory branch', {
+      diagnostics.log('[result] load from global memory branch', {
         fromGlobal: !!fromGlobal,
-        routeResultToken: routeResultToken || null,
-        globalResultToken: globalResultToken || null,
+        hasRoute: !!routeResultToken,
+        hasGlobal: !!globalResultToken,
         routeHistoryId: historyId || null,
         globalHistoryId: globalData.historyId || null,
         hasRenderedPatternUrl: !!globalData.renderedPatternUrl,
@@ -275,8 +251,8 @@ Page({
 
     // 带 resultToken 的请求必须命中同 token 的内存数据；未命中时轮询等待，减少跳转瞬间的竞态
     if (routeResultToken && !canUseGlobalData) {
-      console.warn('[result] resultToken provided but no in-memory match, start waiting', {
-        routeResultToken,
+      diagnostics.warn('[result] resultToken provided but no in-memory match, start waiting', {
+        hasRoute: !!routeResultToken,
         fromGlobal: !!fromGlobal,
         historyId: historyId || null
       });
@@ -303,14 +279,22 @@ Page({
 
     // 如果有 boxId, historyId 或 draftId，调用接口获取完整数据
     if (boxId || historyId || draftId) {
-      console.log('[result] load from server branch', { boxId, historyId, draftId });
+      diagnostics.log('[result] load from server branch', { boxId, historyId, draftId });
       this.loadDataFromServer(boxId, historyId, draftId, options, preRenderedPattern, preRenderedResult, urlOriginalUrl, urlColorStats);
       return;
     }
 
     // 否则使用 URL 参数中的数据（生成页面跳转过来的情况）
-    console.log('[result] load from url branch');
+    diagnostics.log('[result] load from url branch');
     this.loadDataFromUrl(options);
+  },
+
+  onShow() {
+    if (this._pendingSavedResultRoute) this._openSavedResultRoute(this._pendingSavedResultRoute);
+    if (this.data.isHydrated && this.data.activeTab === 'result'
+        && !this.data.resultRendered && !this.data.renderedResultUrl) {
+      this._ensureResultCanvasReady();
+    }
   },
 
   _waitResultDataByToken(resultToken, maxWaitMs = 3200, stepMs = 40) {
@@ -323,6 +307,7 @@ Page({
     };
 
     const readByToken = () => {
+      if (!patternOp.current(this) || !patternOp.currentHandoff(resultToken)) return null;
       const app = getApp();
       const map = app && app.globalData ? (app.globalData.resultDataMap || {}) : {};
       const mapData = map[resultToken];
@@ -374,7 +359,10 @@ Page({
       render = {}
     } = payload || {};
 
-    console.log('[result] _applyResultData 开始', {
+    this._invalidateResultExports();
+    this._cancelOriginalPrefetch();
+
+    diagnostics.log('[result] _applyResultData 开始', {
       'ui.originalUrl': ui.originalUrl,
       'ui.originalUrl.length': ui.originalUrl ? ui.originalUrl.length : 0,
       'ui.currentPreviewUrl': ui.currentPreviewUrl,
@@ -395,12 +383,17 @@ Page({
       this._holdOverlayUntilRendered = false;
     }
 
+    const confirmedBoxId = wireId(meta.boxId);
     this.setData({
-      boxId: meta.boxId || null,
-      historyId: meta.historyId || null,
-      draftId: meta.draftId || null,
+      resultRasterDocument: this._resultDocumentRevision,
+      rasterState: { result: '', pattern: '' },
+      rasterVersions: { result: 0, pattern: 0 },
+      boxId: confirmedBoxId,
+      historyId: wireId(meta.historyId),
+      privateOriginal: meta.privateOriginal === true,
+      draftId: wireId(meta.draftId),
       sourceType: meta.sourceType || 'LOCAL',
-      isSaved: !!meta.boxId,
+      isSaved: !!confirmedBoxId,
       mirrorOn: !!meta.mirrorOn,
 
       gridSize: core.gridSize,
@@ -432,7 +425,7 @@ Page({
     });
 
     // 验证 setData 后 this.data.originalUrl 是否被正确设置
-    console.log('[result] _applyResultData - 验证 setData 后的 originalUrl:', {
+    diagnostics.log('[result] _applyResultData - 验证 setData 后的 originalUrl:', {
       'this.data.originalUrl': this.data.originalUrl,
       'this.data.originalUrl.length': this.data.originalUrl ? this.data.originalUrl.length : 0,
       'ui.originalUrl': ui.originalUrl,
@@ -451,7 +444,7 @@ Page({
 
     if (render.autoRender) {
       this._pendingRenderCount = (hasRgbData ? 1 : 0) + (hasAnyPattern ? 1 : 0);
-      console.log('[result][overlay] autoRender pending init', {
+      diagnostics.log('[result][overlay] autoRender pending init', {
         pending: this._pendingRenderCount,
         hasRgbData,
         hasAnyPattern,
@@ -462,7 +455,7 @@ Page({
       }, render.delay || 80);
     } else {
       this._pendingRenderCount = 0;
-      console.log('[result][overlay] no autoRender, pending reset to 0');
+      diagnostics.log('[result][overlay] no autoRender, pending reset to 0');
     }
 
     this._warmOriginalImage(ui.originalUrl || '');
@@ -479,34 +472,49 @@ Page({
     }
   },
 
-  _warmOriginalImage(url) {
-    if (!url || typeof url !== 'string') return;
-    if (this.data.warmedOriginalUrl) return;
-    if (this._warmingOriginal) return;
+  _cancelOriginalPrefetch() {
+    const previous = this._originalPrefetch;
+    // Invalidate before abort: native abort may synchronously call complete.
+    this._originalPrefetch = null;
+    if (previous && previous.task && previous.task.abort) {
+      try { previous.task.abort(); } catch (_) {}
+    }
+  },
 
-    this._warmingOriginal = true;
+  _warmOriginalImage(url) {
+    if (!url || typeof url !== 'string' || url !== this.data.originalUrl || !patternOp.current(this)) return;
+    if (this.data.warmedOriginalUrl || this._originalPrefetch) return;
 
     if (!/^https?:\/\//i.test(url)) {
       this.setData({ warmedOriginalUrl: url });
-      this._warmingOriginal = false;
       return;
     }
 
-    wx.downloadFile({
-      url,
-      success: (res) => {
-        const localPath = (res && res.statusCode === 200 && res.tempFilePath) ? res.tempFilePath : '';
-        if (localPath) {
-          this.setData({ warmedOriginalUrl: localPath });
-        }
-      },
-      complete: () => {
-        this._warmingOriginal = false;
-      }
-    });
+    const pending = { task: null };
+    this._originalPrefetch = pending;
+    const current = () => this._originalPrefetch === pending
+      && patternOp.current(this) && this.data.originalUrl === url;
+    const finish = () => { if (this._originalPrefetch === pending) this._originalPrefetch = null; };
+    try {
+      pending.task = wx.downloadFile({
+        url,
+        timeout: 15000,
+        success: (res) => {
+          if (current() && res && res.statusCode === 200 && res.tempFilePath) {
+            this.setData({ warmedOriginalUrl: res.tempFilePath });
+          }
+        },
+        complete: finish
+      });
+    } catch (_) {
+      // Prefetch is optional; the remote original remains available to preview.
+      finish();
+    }
   },
 
   loadDataFromMemory(data) {
+    this._savedResultLoad = null;
+    this._pendingSavedResultRoute = null;
     this._traceFlow('loadDataFromMemory:start', {
       hasData: !!data,
       hasMapped: !!(data && data.mappedPixelData && data.mappedPixelData.length),
@@ -514,7 +522,7 @@ Page({
       hasPalette: !!(data && data.colorPalette && data.colorPalette.length),
       hasRgb: !!(data && data.rgbData && data.rgbData.length)
     });
-    console.log('[result] loadDataFromMemory 开始', {
+    diagnostics.log('[result] loadDataFromMemory 开始', {
       hasData: !!data,
       'originalUrl': data && data.originalUrl,
       'originalUrl.length': data && data.originalUrl ? data.originalUrl.length : 0,
@@ -591,73 +599,109 @@ Page({
     });
   },
 
+  _showSavedResultError(load, message = '图纸暂时未能加载，请返回后重试。') {
+    if (this._savedResultLoad !== load || !patternOp.current(this)) return;
+    this.setData({ isHydrated: true, resultInitialLoading: false, stableConversionError: message });
+    if (this._patternVisible !== false) wx.showToast({ title: '加载失败', icon: 'none' });
+  },
+
+  _openSavedResultRoute(pending) {
+    if (this._pendingSavedResultRoute !== pending || this._savedResultLoad !== pending.load
+        || !patternOp.current(this) || this._patternVisible === false) return;
+    this._pendingSavedResultRoute = null;
+    const fail = () => this._showSavedResultError(pending.load);
+    try {
+      if (!flowNavigation.open(pending.route, { replace: true, fail })) fail();
+    } catch (_) { fail(); }
+  },
+
   // 从接口加载数据
   loadDataFromServer(boxId, historyId, draftId, options, preRenderedPattern, preRenderedResult, urlOriginalUrl, urlColorStats) {
-    const sourceType = options.sourceType || (boxId ? 'BOX' : (historyId ? 'HISTORY' : 'DRAFT'));
-    let apiUrl = '';
-    
-    if (boxId) {
-      apiUrl = '/box/detail/' + boxId;
-    } else if (historyId) {
-      apiUrl = '/history/detail/' + historyId;
-    } else if (draftId) {
-      apiUrl = '/draft/detail/' + draftId;
+    if (!patternOp.current(this)) return Promise.resolve();
+    const load = {};
+    this._savedResultLoad = load;
+    this._trustedDraftToken = null;
+    this._pendingSavedResultRoute = null;
+    const isCurrentLoad = () => this._savedResultLoad === load && patternOp.current(this);
+    patternOp.invalidate(this);
+    this._stableDocument = null;
+    this._invalidateResultExports();
+    this._cancelOriginalPrefetch();
+    this.setData({ isHydrated: false, stableConversionError: '', stableSavePending: false, stableSaveError: '',
+      flowSaveError: '', showFlowRename: false, showSaveImages: false,
+      boxId: null, draftId: null, historyId: null, isSaved: false, hasPatternData: false, hasMappedData: false, hasRgbData: false,
+      mappedPixelData: [], gridData: [], colorPalette: [], rgbData: [], colorStats: [], totalBeads: 0,
+      sourceUrl: '', originalUrl: '', warmedOriginalUrl: '', mirroredOriginalUrl: '', currentPreviewUrl: '',
+      renderedResultUrl: '', renderedPatternUrl: '', resultUrl: '', patternUrl: '', name: '' });
+    const protocol = require('../../utils/save-protocol');
+    const ids = { BOX: boxId, HISTORY: historyId, DRAFT: draftId };
+    const declared = String(options.sourceType || '').toUpperCase();
+    const sourceType = Object.prototype.hasOwnProperty.call(ids, declared) ? declared : (boxId ? 'BOX' : historyId ? 'HISTORY' : 'DRAFT');
+    const id = protocol.wireId(ids[sourceType]);
+    if (!id) { this._showSavedResultError(load, '图纸链接缺少有效编号，请从我的图纸重新打开。'); return Promise.resolve(); }
+    boxId = sourceType === 'BOX' ? id : null;
+    historyId = sourceType === 'HISTORY' ? id : null;
+    draftId = sourceType === 'DRAFT' ? id : null;
+    // The draft preview owns version confirmation, linked-box checks and recovery from compact-only records.
+    if (appConfig.USE_STABLE_PATTERN_V1 && draftId) {
+      this._pendingSavedResultRoute = { route: '/pages/preview/preview?sourceType=DRAFT&draftId=' + id, load };
+      this._openSavedResultRoute(this._pendingSavedResultRoute);
+      return Promise.resolve();
     }
+    const apiUrl = '/' + sourceType.toLowerCase() + '/detail/' + id;
     
-    console.log('=== 从接口加载数据 ===', apiUrl);
-    console.log('预渲染图片:', preRenderedPattern, preRenderedResult);
+    diagnostics.log('=== 从接口加载数据 ===', apiUrl);
+    diagnostics.log('预渲染图片:', preRenderedPattern, preRenderedResult);
     
-    request.get(apiUrl)
+    return this._ownedRequest.get(apiUrl)
       .then((data) => {
-        console.log('接口返回数据:', data);
-        if (!data) {
-          this.setData({ isHydrated: true, resultInitialLoading: false });
-          wx.showToast({ title: '数据加载失败', icon: 'none' });
+        if (!isCurrentLoad()) return;
+        diagnostics.log('接口返回数据:', data);
+        if (!data || protocol.wireId(data.id) !== id) {
+          this._showSavedResultError(load, '图纸不存在或编号不匹配，请从我的图纸重新打开。');
           return;
         }
+        if (draftId) this._trustedDraftToken = require('../../utils/save-protocol').writeToken(data.draftWriteToken);
         
-        // 解析数据
-        let parsedGridData = [];
-        let parsedColorPalette = [];
-        let parsedRgbData = [];
-        let parsedMappedPixelData = [];
-        
-        try {
-          if (data.mappedPixelData) {
-            parsedMappedPixelData = typeof data.mappedPixelData === 'string'
-              ? JSON.parse(data.mappedPixelData)
-              : data.mappedPixelData;
-          }
-          if (data.gridData) {
-            parsedGridData = typeof data.gridData === 'string' 
-              ? JSON.parse(data.gridData) 
-              : data.gridData;
-          }
-          if (data.colorPalette) {
-            parsedColorPalette = typeof data.colorPalette === 'string' 
-              ? JSON.parse(data.colorPalette) 
-              : data.colorPalette;
-          }
-          if (data.rgbData) {
-            parsedRgbData = typeof data.rgbData === 'string' 
-              ? JSON.parse(data.rgbData) 
-              : data.rgbData;
-          }
-        } catch (e) {
-          console.error('解析数据失败:', e);
+        if (data.resultKind === 'AI_DESIGN_PREVIEW' || data.aiStyle === 'AI_DESIGN_PREVIEW') {
+          const route = boxId ? '/pages/preview/preview?sourceType=BOX&boxId=' + encodeURIComponent(boxId)
+            : draftId ? '/pages/preview/preview?sourceType=DRAFT&draftId=' + encodeURIComponent(draftId)
+              : data.taskId ? '/pages/ai-result/ai-result?taskId=' + encodeURIComponent(data.taskId) : '/pages/my-patterns/my-patterns';
+          this._pendingSavedResultRoute = { route, load };
+          this._openSavedResultRoute(this._pendingSavedResultRoute); return;
         }
 
-        if (parsedMappedPixelData.length && (!parsedGridData.length || !parsedColorPalette.length)) {
-          const derived = this._deriveLegacyFromMapped(parsedMappedPixelData);
-          parsedGridData = derived.gridData;
-          parsedColorPalette = derived.colorPalette;
-          parsedRgbData = derived.rgbData;
+        let parsedMappedPixelData = [];
+        let parsedGridData = [], parsedColorPalette = [], parsedRgbData = [];
+        const parse = value => typeof value === 'string' ? JSON.parse(value) : value;
+        try {
+          parsedMappedPixelData = parse(data.mappedPixelData || []);
+          if (!Array.isArray(parsedMappedPixelData)) throw new Error('INVALID_GRID');
+          if (parsedMappedPixelData.length) {
+            if (!require('../../utils/pattern-edit-guard').dimensions(parsedMappedPixelData) || !readableMappedGrid(parsedMappedPixelData)) {
+              throw new Error('INVALID_GRID');
+            }
+            // The same material cells supply both the displayed grid and the editor.
+            const derived = this._deriveLegacyFromMapped(parsedMappedPixelData);
+            if (!derived.colorPalette.length) throw new Error('EMPTY_MATERIALS');
+            parsedGridData = derived.gridData;
+            parsedColorPalette = derived.colorPalette;
+            parsedRgbData = derived.rgbData;
+          } else {
+            parsedGridData = parse(data.gridData || []);
+            parsedColorPalette = parse(data.colorPalette || []);
+            parsedRgbData = parse(data.rgbData || []);
+          }
+        } catch (_) {
+          this._showSavedResultError(load, '这张图纸的材料数据不完整，请从我的图纸重新打开。');
+          return;
         }
-        
+
         // 同时设置 colorStats（兼容沉浸模式）
         let parsedColorStats = parsedColorPalette;
         
-        const gridSize = data.gridSize || 64;
+        const gridSize = parsedMappedPixelData.length
+          ? Math.max(parsedMappedPixelData.length, parsedMappedPixelData[0].length) : data.gridSize || 64;
         const hasPatternData = parsedGridData.length > 0 && parsedColorPalette.length > 0;
         const hasMappedData = parsedMappedPixelData.length > 0;
         const hasRgbData = parsedRgbData.length > 0;
@@ -684,7 +728,7 @@ Page({
         
         // 是否有预渲染图片
         const hasPreRendered = preRenderedPattern || preRenderedResult;
-        console.log('[result] server data parsed', {
+        diagnostics.log('[result] server data parsed', {
           hasPatternData,
           hasMappedData,
           hasRgbData,
@@ -703,6 +747,7 @@ Page({
             boxId: boxId || null,
             historyId: historyId || null,
             draftId: draftId || null,
+            privateOriginal: data.privateOriginal === true,
             sourceType,
             mirrorOn: this.data.mirrorOn
           },
@@ -713,7 +758,7 @@ Page({
             colorPalette: parsedColorPalette,
             colorStats: resolvedColorStats,
             rgbData: parsedRgbData,
-            colorCount: data.colorCount || parsedColorPalette.length,
+            colorCount: hasMappedData ? parsedColorPalette.length : data.colorCount || parsedColorPalette.length,
             totalBeads,
             hasPatternData,
             hasMappedData,
@@ -744,10 +789,9 @@ Page({
         });
       })
       .catch((err) => {
-        console.error('加载数据失败:', err);
-        this.setData({ isHydrated: true, resultInitialLoading: false });
-        wx.hideLoading();
-        wx.showToast({ title: '加载失败', icon: 'none' });
+        if (!isCurrentLoad()) return;
+        diagnostics.error('加载数据失败:', err);
+        this._showSavedResultError(load);
       });
   },
 
@@ -762,10 +806,10 @@ Page({
       storageKey
     } = options;
 
-    console.log('原始参数:');
-    console.log('  gridData:', gridData ? '存在' : '空');
-    console.log('  colorPalette:', colorPalette ? '存在' : '空');
-    console.log('  storageKey:', storageKey);
+    diagnostics.log('原始参数:');
+    diagnostics.log('  gridData:', gridData ? '存在' : '空');
+    diagnostics.log('  colorPalette:', colorPalette ? '存在' : '空');
+    diagnostics.log('  storageKey:', storageKey);
 
     // 优先从本地存储读取数据
     let parsedGridData = [];
@@ -782,7 +826,7 @@ Page({
       try {
         const storedData = storage.getJSON(storageKey, null);
         if (storedData) {
-          console.log('=== 从本地存储读取数据 ===');
+          diagnostics.log('=== 从本地存储读取数据 ===');
           parsedMappedPixelData = storedData.mappedPixelData || [];
           parsedGridData = storedData.gridData || [];
           parsedColorPalette = storedData.colorPalette || [];
@@ -792,13 +836,13 @@ Page({
           storedHistoryId = storedData.historyId;
           storedRenderedPatternUrl = storedData.renderedPatternUrl || '';
           storedRenderedResultUrl = storedData.renderedResultUrl || '';
-          console.log('storedRenderedPatternUrl:', storedRenderedPatternUrl);
-          console.log('storedRenderedResultUrl:', storedRenderedResultUrl);
+          diagnostics.log('storedRenderedPatternUrl:', storedRenderedPatternUrl);
+          diagnostics.log('storedRenderedResultUrl:', storedRenderedResultUrl);
           // 清理存储
           storage.remove(storageKey);
         }
       } catch (e) {
-        console.error('读取存储数据失败:', e);
+        diagnostics.error('读取存储数据失败:', e);
       }
     }
 
@@ -812,17 +856,17 @@ Page({
     // 如果本地存储没有数据，解析 URL 参数
     if (parsedMappedPixelData.length === 0 && parsedGridData.length === 0 && gridData) {
       try {
-        console.log('=== 从 URL 参数解析数据 ===');
-        console.log('gridData 原值:', gridData ? gridData.substring(0, 200) + '...' : '空');
+        diagnostics.log('=== 从 URL 参数解析数据 ===');
+        diagnostics.log('gridData 原值:', gridData ? gridData.substring(0, 200) + '...' : '空');
         if (gridData) parsedGridData = JSON.parse(decodeURIComponent(gridData));
-        console.log('parsedGridData 长度:', parsedGridData.length);
+        diagnostics.log('parsedGridData 长度:', parsedGridData.length);
         if (colorPalette) parsedColorPalette = JSON.parse(decodeURIComponent(colorPalette));
-        console.log('parsedColorPalette 长度:', parsedColorPalette.length);
+        diagnostics.log('parsedColorPalette 长度:', parsedColorPalette.length);
         if (rgbData) {
           parsedRgbData = JSON.parse(decodeURIComponent(rgbData));
-          console.log('parsedRgbData 长度:', parsedRgbData.length);
+          diagnostics.log('parsedRgbData 长度:', parsedRgbData.length);
         }
-      } catch (e) { console.error('解析错误:', e); }
+      } catch (e) { diagnostics.error('解析错误:', e); }
     }
     
     
@@ -830,7 +874,7 @@ Page({
       parsedMappedPixelData = this._buildMappedFromLegacy(parsedGridData, parsedColorPalette);
     }
 
-    console.log('parsedGridData:', parsedGridData.length, 'parsedColorPalette:', parsedColorPalette.length);
+    diagnostics.log('parsedGridData:', parsedGridData.length, 'parsedColorPalette:', parsedColorPalette.length);
 
     // 兼容旧格式
     let stats = [];
@@ -854,7 +898,7 @@ Page({
       parsedRgbData = derived.rgbData;
       hasPatternData = parsedGridData.length > 0 && parsedColorPalette.length > 0;
     }
-    const effectiveHistoryId = storedHistoryId || (historyId ? parseInt(historyId) : null);
+    const effectiveHistoryId = wireId(storedHistoryId || historyId);
     const effectiveOriginalUrl = storedOriginalUrl || decodeURIComponent(originalUrl || '');
     const effectiveRenderedPatternUrl = storedRenderedPatternUrl || decodeURIComponent(renderedPatternUrl || '');
     const effectiveRenderedResultUrl = storedRenderedResultUrl || decodeURIComponent(renderedResultUrl || '');
@@ -881,7 +925,7 @@ Page({
 
     this._applyResultData({
       meta: {
-        boxId: boxId ? parseInt(boxId) : null,
+        boxId: wireId(boxId),
         historyId: effectiveHistoryId,
         sourceType: effectiveSourceType,
         mirrorOn: this.data.mirrorOn
@@ -946,44 +990,12 @@ Page({
   },
 
   _deriveLegacyFromMapped(mappedPixelData) {
-    const rows = mappedPixelData || [];
-    const stats = new Map();
-    const order = [];
-
-    rows.forEach((row) => {
-      (row || []).forEach((cell) => {
-        if (!cell || cell.isExternal) return;
-        const key = String(cell.id || '') + '|' + String(cell.hex || '');
-        if (!stats.has(key)) {
-          stats.set(key, {
-            id: cell.id || '',
-            name: cell.name || '',
-            r: Number(cell.r),
-            g: Number(cell.g),
-            b: Number(cell.b),
-            count: 0
-          });
-          order.push(key);
-        }
-        const it = stats.get(key);
-        it.count = (it.count || 0) + 1;
-      });
-    });
-
-    const colorPalette = order.map((k, i) => ({ index: i, ...stats.get(k) }));
-    const indexMap = new Map(order.map((k, i) => [k, i]));
-
-    const gridData = rows.map((row) => (row || []).map((cell) => {
-      if (!cell || cell.isExternal) return -1;
-      const key = String(cell.id || '') + '|' + String(cell.hex || '');
-      return indexMap.has(key) ? indexMap.get(key) : -1;
+    const { gridData, colorPalette } = indexSavedMaterials(mappedPixelData);
+    const rgbData = gridData.map(row => row.map(index => {
+      if (index < 0) return [255, 255, 255];
+      const color = colorPalette[index];
+      return [color.r, color.g, color.b];
     }));
-
-    const rgbData = rows.map((row) => (row || []).map((cell) => {
-      if (!cell || cell.isExternal) return [255, 255, 255];
-      return [Number(cell.r), Number(cell.g), Number(cell.b)];
-    }));
-
     return { gridData, colorPalette, rgbData };
   },
 
@@ -1027,14 +1039,14 @@ Page({
         canCustomizeWatermark: watermarkConfig.canCustomize || false
       });
 
-      console.log('[result] 水印和小程序名称配置加载成功', {
+      diagnostics.log('[result] 水印和小程序名称配置加载成功', {
         watermarkEnabled: watermarkConfig.enabled,
         watermarkText: watermarkConfig.text,
         watermarkColor: watermarkConfig.color,
         appName: appName
       });
     } catch (e) {
-      console.error('[result] 加载水印配置失败', e);
+      diagnostics.error('[result] 加载水印配置失败', e);
       // 使用默认配置
       this.setData({
         watermarkConfig: {
@@ -1056,19 +1068,19 @@ Page({
 
   onTabChange(e) {
     if (this.data.showGeneratingOverlay) {
-      console.log('[result][tab] blocked while generating overlay visible');
+      diagnostics.log('[result][tab] blocked while generating overlay visible');
       return;
     }
 
     const tab = e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset.tab : '';
     if (!tab) {
-      console.warn('[result][tab] invalid tab event', e);
+      diagnostics.warn('[result][tab] invalid tab event', e);
       return;
     }
 
     const prevTab = this.data.activeTab;
     if (tab === prevTab) {
-      console.log('[result][tab] ignored same tab', { tab });
+      diagnostics.log('[result][tab] ignored same tab', { tab });
       return;
     }
 
@@ -1079,7 +1091,7 @@ Page({
       nextUrl = (this.data.mirrorOn && this.data.mirroredOriginalUrl) || this.data.originalUrl || this.data.warmedOriginalUrl || '';
     }
 
-    console.log('[result][tab] change request', {
+    diagnostics.log('[result][tab] change request', {
       from: prevTab,
       to: tab,
       renderedResultUrl: !!renderedResultUrl,
@@ -1099,13 +1111,13 @@ Page({
         }
       } else if (tab === 'pattern') {
         if (this.data.renderedPatternUrl) {
-          console.log('[result][tab] pattern already rendered, skip re-render');
+          diagnostics.log('[result][tab] pattern already rendered, skip re-render');
           return;
         }
         this.generatePatternPreviewImage(true);
       }
 
-      console.log('[result][tab] change applied', {
+      diagnostics.log('[result][tab] change applied', {
         activeTab: this.data.activeTab,
         currentPreviewUrl: this.data.currentPreviewUrl,
         resultRendered: !!this.data.resultRendered,
@@ -1115,7 +1127,7 @@ Page({
   },
 
   _ensureResultCanvasReady(force = false) {
-    if (!force && this.data.resultRendered) return;
+    if (this.data.rasterState.result || (!force && this.data.resultRendered)) return;
     if (!this.data.rgbData || !this.data.rgbData.length) return;
     setTimeout(() => this._renderResultCanvas2d(force), 40);
   },
@@ -1127,7 +1139,7 @@ Page({
 
   // canvas 渲染完成回调
   onCanvasRendered(type) {
-    console.log('Canvas 渲染完成:', type, {
+    diagnostics.log('Canvas 渲染完成:', type, {
       activeTab: this.data.activeTab,
       pendingBefore: this._pendingRenderCount,
       resultRenderedBefore: this.data.resultRendered,
@@ -1153,14 +1165,14 @@ Page({
     
     if (Object.keys(update).length) {
       this.setData(update, () => {
-        console.log('[result] Canvas 渲染标记已更新，移除 canvas-rendering 类', {
+        diagnostics.log('[result] Canvas 渲染标记已更新，移除 canvas-rendering 类', {
           type,
           resultRendered: this.data.resultRendered,
           patternRendered: this.data.patternRendered
         });
       });
     }
-    console.log('[result] onCanvasRendered update', {
+    diagnostics.log('[result] onCanvasRendered update', {
       type,
       pendingAfter: this._pendingRenderCount,
       update
@@ -1188,26 +1200,109 @@ Page({
     }
   },
 
+  _currentRasterEvent(e) {
+    const data = e && e.currentTarget && e.currentTarget.dataset;
+    if (!data || !this.data.isHydrated || this.data.showGeneratingOverlay
+        || !patternOp.current(this) || this._patternVisible === false
+        || (data.kind !== 'result' && data.kind !== 'pattern') || data.kind !== this.data.activeTab
+        || Number(data.document) !== this._resultDocumentRevision
+        || Number(data.version) !== this.data.rasterVersions[data.kind]) return null;
+    return data;
+  },
+
+  _failResultRaster(kind) {
+    const effect = kind === 'result';
+    const state = { ...this.data.rasterState, [kind]: 'failed' };
+    const versions = { ...this.data.rasterVersions, [kind]: this.data.rasterVersions[kind] + 1 };
+    if (effect) {
+      this._resultPreviewJob = null;
+      this._resultPreviewGenerating = false;
+      this._resultRenderJob = null;
+      this._resultRenderInFlight = false;
+    } else {
+      this._patternPreviewJob = null;
+      this._patternPreviewGenerating = false;
+    }
+    this.setData({ rasterState: state, rasterVersions: versions, currentPreviewUrl: '',
+      [effect ? 'renderedResultUrl' : 'renderedPatternUrl']: '',
+      [effect ? 'resultRendered' : 'patternRendered']: false });
+  },
+
+  onResultRasterError(e) {
+    const data = this._currentRasterEvent(e);
+    if (!data) return;
+    const path = data.kind === 'result' ? this.data.renderedResultUrl : this.data.renderedPatternUrl;
+    if (path && data.src === path) this._failResultRaster(data.kind);
+  },
+
   onCanvas2dError(e) {
-    console.warn('[result][canvas2d] component error', e && e.detail ? e.detail : e);
+    const data = this._currentRasterEvent(e);
+    if (data && data.kind === 'result' && e.currentTarget.id === 'resultCanvas2dComp'
+        && !this.data.renderedResultUrl && !this.data.rasterState.result) this._failResultRaster('result');
+  },
+
+  async onRetryResultRaster(e) {
+    const data = this._currentRasterEvent(e);
+    if (!data || this.data.rasterState[data.kind] !== 'failed') return;
+    const kind = data.kind, effect = kind === 'result';
+    if (!this.data.hasPatternData && !(effect && this.data.hasRgbData)) return;
+    const revision = this._resultDocumentRevision, version = this.data.rasterVersions[kind] + 1;
+    const stillOwnsRetry = () => patternOp.current(this) && this._resultDocumentRevision === revision
+      && this.data.rasterVersions[kind] === version && this.data.rasterState[kind] === 'retrying';
+    this.setData({ rasterVersions: { ...this.data.rasterVersions, [kind]: version },
+      rasterState: { ...this.data.rasterState, [kind]: 'retrying' } });
+    try {
+      const path = effect ? await this._exportResultTempImage() : await this._exportPatternWith2d({ withWatermark: true });
+      if (!stillOwnsRetry()) return;
+      if (!path) throw new Error('EMPTY_PREVIEW_PATH');
+      const update = { [effect ? 'renderedResultUrl' : 'renderedPatternUrl']: path,
+        rasterState: { ...this.data.rasterState, [kind]: '' } };
+      if (this.data.activeTab === kind) update.currentPreviewUrl = path;
+      this.setData(update);
+    } catch (error) {
+      if (stillOwnsRetry()) this.setData({ rasterState: { ...this.data.rasterState, [kind]: 'failed' } });
+    }
   },
 
   _renderResultCanvas2d(forceRender = false) {
+    const ownsDocument = this._resultImageActionCurrent();
+    const version = this.data.rasterVersions.result;
+    const isCurrent = () => ownsDocument() && version === this.data.rasterVersions.result && !this.data.rasterState.result;
+    if (!isCurrent()) return;
     const { gridData, colorPalette, rgbData } = this._getRenderableLegacyData();
 
-    if (this._resultRenderInFlight) return;
+    if (this._resultRenderJob && this._resultRenderJob.isCurrent()) return;
     if (!forceRender && this.data.resultRendered) return;
     if ((!gridData || !gridData.length || !colorPalette || !colorPalette.length) && (!rgbData || !rgbData.length)) return;
 
+    // Waiting for an old component/rect must not block a replacement document,
+    // paint its stale cells, or release the replacement's pending render.
+    const job = { isCurrent };
+    this._resultRenderJob = job;
     this._resultRenderInFlight = true;
+    const finish = () => {
+      if (this._resultRenderJob !== job) return;
+      this._resultRenderJob = null;
+      this._resultRenderInFlight = false;
+    };
+
+    const fail = () => {
+      if (this._resultRenderJob === job && isCurrent() && this.data.isHydrated
+          && this.data.activeTab === 'result' && !this.data.showGeneratingOverlay
+          && !this.data.renderedResultUrl) this._failResultRaster('result');
+      finish();
+    };
 
     waitCanvas2dReady(this, 'resultCanvas2dComp', { label: 'result-render' })
       .then(({ comp, ctx }) => {
+        if (!isCurrent()) { finish(); return; }
         const query = wx.createSelectorQuery();
+        if (typeof query.in === 'function') query.in(this);
         query.select('.preview-wrap').boundingClientRect((rect) => {
+          if (!isCurrent()) { finish(); return; }
           if (!rect || !rect.width) {
-            console.warn('[result][canvas2d][result] invalid preview rect', { rect });
-            this._resultRenderInFlight = false;
+            diagnostics.warn('[result][canvas2d][result] invalid preview rect', { rect });
+            finish();
             return;
           }
 
@@ -1228,22 +1323,22 @@ Page({
             });
 
             if (!layout || layout.empty) {
-              console.warn('[result][canvas2d][result] layout empty');
-              this._resultRenderInFlight = false;
+              diagnostics.warn('[result][canvas2d][result] layout empty');
+              fail();
               return;
             }
 
             this._resultLayout2d = layout || null;
             this.onCanvasRendered('result');
           } catch (error) {
-            console.warn('[result][canvas2d] result render failed', error);
-            this._resultRenderInFlight = false;
+            diagnostics.warn('[result][canvas2d] result render failed', error);
+            fail();
+          } finally {
+            finish();
           }
         }).exec();
       })
-      .catch(() => {
-        this._resultRenderInFlight = false;
-      });
+      .catch(fail);
   },
 
   // 应用水印（兼容传统 Canvas API）
@@ -1253,8 +1348,9 @@ Page({
 
   onPreviewImage() {
     const { activeTab } = this.data;
+    const canOpen = this._resultImageActionCurrent();
 
-    console.log('[result][preview][tap]', {
+    diagnostics.log('[result][preview][tap]', {
       activeTab,
       renderedResultUrl: this.data.renderedResultUrl || '',
       renderedResultLen: this.data.renderedResultUrl ? this.data.renderedResultUrl.length : 0,
@@ -1270,6 +1366,7 @@ Page({
     });
 
     const openPreview = (mirroredOriginal) => {
+      if (!canOpen()) return;
       const originalUrl = this.data.mirrorOn
         ? (mirroredOriginal || this.data.mirroredOriginalUrl || this.data.warmedOriginalUrl || this.data.originalUrl)
         : (this.data.warmedOriginalUrl || this.data.originalUrl);
@@ -1279,7 +1376,7 @@ Page({
       const urls = [originalUrl, resultUrl, patternUrl].filter(Boolean);
       const uniqueUrls = Array.from(new Set(urls));
 
-      console.log('[result][preview] prepare', {
+      diagnostics.log('[result][preview] prepare', {
         activeTab,
         mirrorOn: this.data.mirrorOn,
         mirroredPassed: mirroredOriginal,
@@ -1298,7 +1395,7 @@ Page({
 
       if (!current) {
         if (activeTab === 'result') {
-          console.log('[result][preview][route] result -> previewFromCanvas', {
+          diagnostics.log('[result][preview][route] result -> previewFromCanvas', {
             mode: 'resultCanvas2d',
             reason: 'current empty'
           });
@@ -1306,7 +1403,7 @@ Page({
           return;
         }
         if (activeTab === 'pattern') {
-          console.log('[result][preview][route] pattern -> previewFromCanvas', {
+          diagnostics.log('[result][preview][route] pattern -> previewFromCanvas', {
             mode: 'patternCanvas2d',
             reason: 'current empty'
           });
@@ -1316,7 +1413,7 @@ Page({
         current = this.getCurrentUrl();
       }
 
-      console.log('[result][preview] current resolved', { activeTab, current });
+      diagnostics.log('[result][preview] current resolved', { activeTab, current });
 
       if (!current) {
         wx.showToast({ title: '暂无可预览图片', icon: 'none' });
@@ -1327,7 +1424,7 @@ Page({
         urls: uniqueUrls.length ? uniqueUrls : [current],
         current,
         fail: (err) => {
-          console.error('[result][preview] wx.previewImage fail', err);
+          diagnostics.error('[result][preview] wx.previewImage fail', err);
         }
       });
     };
@@ -1347,7 +1444,9 @@ Page({
   },
 
   previewFromCanvas(canvasId) {
-    console.log('[result][preview][canvas] start', {
+    const canOpen = this._resultImageActionCurrent();
+    if (!canOpen()) return;
+    diagnostics.log('[result][preview][canvas] start', {
       canvasId,
       activeTab: this.data.activeTab
     });
@@ -1355,7 +1454,7 @@ Page({
     const compId = canvasId === 'patternCanvas2d' ? '#patternCanvas2dComp' : '#resultCanvas2dComp';
     const comp = this.selectComponent(compId);
     if (!comp || typeof comp.exportTempFilePath !== 'function') {
-      console.warn('[result][preview][canvas] 2d component export unavailable', {
+      diagnostics.warn('[result][preview][canvas] 2d component export unavailable', {
         canvasId,
         compId,
         hasComp: !!comp,
@@ -1366,12 +1465,15 @@ Page({
     }
 
     const query = wx.createSelectorQuery();
+    if (typeof query.in === 'function') query.in(this);
     query.select('.preview-wrap').boundingClientRect((rect) => {
+      if (!canOpen()) return;
       const size = previewExportSize((rect && rect.width) || 0);
-      console.log('[result][preview][canvas] 2d export begin', { canvasId, size });
+      diagnostics.log('[result][preview][canvas] 2d export begin', { canvasId, size });
       comp.exportTempFilePath({ width: size, height: size })
         .then((path) => {
-          console.log('[result][preview][canvas] 2d export success', {
+          if (!canOpen()) return;
+          diagnostics.log('[result][preview][canvas] 2d export success', {
             canvasId,
             path: path || '',
             pathLen: path ? path.length : 0
@@ -1383,7 +1485,8 @@ Page({
           wx.previewImage({ urls: [path], current: path });
         })
         .catch((err) => {
-          console.error('[result][preview][canvas] 2d export fail', { canvasId, err });
+          if (!canOpen()) return;
+          diagnostics.error('[result][preview][canvas] 2d export fail', { canvasId, err });
           wx.showToast({ title: '预览失败', icon: 'none' });
         });
     }).exec();
@@ -1421,7 +1524,7 @@ Page({
         }
         // canvas 失败回退到 COS
         const mirroredByCos = url + (url.includes('?') ? '&' : '?') + 'imageMogr2/flip/horizontal';
-        console.log('[result][mirror-preview] canvas failed, fallback to cos', { mirroredByCos });
+        diagnostics.log('[result][mirror-preview] canvas failed, fallback to cos', { mirroredByCos });
         this.setData({ mirroredOriginalUrl: mirroredByCos });
         this._mirroredOriginalGenerating = false;
         if (typeof done === 'function') done(mirroredByCos);
@@ -1439,7 +1542,7 @@ Page({
       success: (info) => {
         const width = info.width || 0;
         const height = info.height || 0;
-        console.log('[result][mirror-preview] getImageInfo success', {
+        diagnostics.log('[result][mirror-preview] getImageInfo success', {
           width,
           height,
           path: info.path,
@@ -1449,7 +1552,7 @@ Page({
 
         if (!width || !height) {
           this._mirroredOriginalGenerating = false;
-          console.warn('[result][mirror-preview] invalid image size');
+          diagnostics.warn('[result][mirror-preview] invalid image size');
           if (typeof done === 'function') done('');
           return;
         }
@@ -1458,7 +1561,7 @@ Page({
         const scale = Math.min(1, maxSide / Math.max(width, height));
         const targetW = Math.max(1, Math.floor(width * scale));
         const targetH = Math.max(1, Math.floor(height * scale));
-        console.log('[result][mirror-preview] draw target', { targetW, targetH, scale });
+        diagnostics.log('[result][mirror-preview] draw target', { targetW, targetH, scale });
 
         // 使用 Canvas 2D
         getCanvas2d(this, 'mirrorPreviewCanvas', targetW, targetH).then(({ canvas, ctx }) => {
@@ -1482,7 +1585,7 @@ Page({
               fileType: 'png',
               quality: 1
             }, this).then((tempFilePath) => {
-              console.log('[result][mirror-preview] canvasToTempFilePath success', {
+              diagnostics.log('[result][mirror-preview] canvasToTempFilePath success', {
                 tempFilePath: tempFilePath
               });
               const mirrored = tempFilePath || '';
@@ -1492,37 +1595,37 @@ Page({
                 wx.getFileInfo({
                   filePath: mirrored,
                   success: (infoRes) => {
-                    console.log('[result][mirror-preview] mirrored file info', {
+                    diagnostics.log('[result][mirror-preview] mirrored file info', {
                       size: infoRes.size,
                       digest: infoRes.digest
                     });
                   },
                   fail: (fileErr) => {
-                    console.error('[result][mirror-preview] getFileInfo fail', fileErr);
+                    diagnostics.error('[result][mirror-preview] getFileInfo fail', fileErr);
                   }
                 });
               }
               if (typeof done === 'function') done(mirrored);
             }).catch((err) => {
-              console.error('[result][mirror-preview] canvasToTempFilePath fail', err);
+              diagnostics.error('[result][mirror-preview] canvasToTempFilePath fail', err);
               this._mirroredOriginalGenerating = false;
               if (typeof done === 'function') done('');
             });
           };
           img.onerror = (err) => {
-            console.error('[result][mirror-preview] image load fail', err);
+            diagnostics.error('[result][mirror-preview] image load fail', err);
             this._mirroredOriginalGenerating = false;
             if (typeof done === 'function') done('');
           };
           img.src = info.path || url;
         }).catch((err) => {
-          console.error('[result][mirror-preview] canvas init fail', err);
+          diagnostics.error('[result][mirror-preview] canvas init fail', err);
           this._mirroredOriginalGenerating = false;
           if (typeof done === 'function') done('');
         });
       },
       fail: (err) => {
-        console.error('[result][mirror-preview] getImageInfo fail', err);
+        diagnostics.error('[result][mirror-preview] getImageInfo fail', err);
         this._mirroredOriginalGenerating = false;
         if (typeof done === 'function') done('');
       }
@@ -1530,6 +1633,8 @@ Page({
   },
 
   onSaveImage() {
+    if (this.data.savingToAlbum) return;
+    this._patternAlbumEpoch = this._patternEpoch;
     const { activeTab, rgbData } = this.data;
     const { gridData, colorPalette } = this._getRenderableLegacyData();
     let url = '';
@@ -1549,77 +1654,117 @@ Page({
     url = this.getCurrentUrl();
     if (!url) { wx.showToast({ title: '暂无图片', icon: 'none' }); return; }
     this.setData({ saving: true, savingToAlbum: true });
-    if (url.startsWith('http')) {
-      wx.downloadFile({
-        url,
-        success: (res) => {
-          if (res.statusCode === 200) this.saveToAlbum(res.tempFilePath);
-          else { this.setData({ saving: false, savingToAlbum: false }); wx.showToast({ title: '下载失败', icon: 'error' }); }
-        },
-        fail: () => { this.setData({ saving: false, savingToAlbum: false }); wx.showToast({ title: '下载失败', icon: 'error' }); }
-      });
-    } else {
-      this.saveToAlbum(url);
-    }
+    return this.saveToAlbum(url);
   },
 
   _exportResultTempImage() {
-    this._traceFlow('resultTemp:export:start');
+    return this._queueResultExport('result', '', check => this._renderResultTempImage(check));
+  },
 
+  _invalidateResultExports() {
+    this._resultDocumentRevision = (this._resultDocumentRevision || 0) + 1;
+    this._resultPreviewJob = null;
+    this._patternPreviewJob = null;
+    this._resultPreviewGenerating = false;
+    this._patternPreviewGenerating = false;
+    this._resultAlbumExport = null;
+    this.setData({ saving: false, savingToAlbum: false });
+  },
+
+  _resultImageActionCurrent() {
+    const revision = this._resultDocumentRevision || 0;
+    const epoch = this._patternEpoch;
+    return () => patternOp.current(this) && this._patternVisible !== false
+      && this._patternEpoch === epoch && (this._resultDocumentRevision || 0) === revision;
+  },
+
+  // A hidden export canvas belongs to one document at a time. Preview and save
+  // share an in-flight export; a later document waits for that canvas to release.
+  _queueResultExport(kind, mode, render) {
+    const jobs = this._resultExportJobs || (this._resultExportJobs = {});
+    const previous = jobs[kind];
+    const revision = this._resultDocumentRevision || 0;
+    if (previous && previous.revision === revision && previous.mode === mode) return previous.promise;
+    const job = { revision, mode };
+    const check = () => {
+      if (!patternOp.current(this) || (this._resultDocumentRevision || 0) !== revision) {
+        throw new Error('OPERATION_CANCELLED');
+      }
+    };
+    const start = () => { check(); return render(check); };
+    job.promise = (previous ? previous.promise.then(start, start) : Promise.resolve().then(start))
+      .then(path => { check(); return path; })
+      .finally(() => { if (jobs[kind] === job) delete jobs[kind]; });
+    jobs[kind] = job;
+    return job.promise;
+  },
+
+  _renderResultTempImage(check) {
+    this._traceFlow('resultTemp:export:start');
+    let exportComp;
     return waitCanvas2dReady(this, 'resultExport2dComp', {
       label: 'result-export',
       maxCompRetry: 15,
       maxCtxRetry: 20
     }).then(({ comp, ctx }) => {
+      exportComp = comp;
+      check();
       const query = wx.createSelectorQuery();
+      if (typeof query.in === 'function') query.in(this);
       return new Promise((resolve, reject) => {
         query.select('.preview-wrap').boundingClientRect((rect) => {
-          const exportSize = resultExportSize((rect && rect.width) || 0);
+          try {
+            check();
+            const exportSize = resultExportSize((rect && rect.width) || 0);
 
-          if (typeof comp.resizeWithDpr === 'function') {
-            comp.resizeWithDpr(exportSize, exportSize, 1);
-          } else if (typeof comp.resizeSync === 'function') {
-            comp.resizeSync(exportSize, exportSize);
-          }
+            if (typeof comp.resizeWithDpr === 'function') {
+              comp.resizeWithDpr(exportSize, exportSize, 1);
+            } else if (typeof comp.resizeSync === 'function') {
+              comp.resizeSync(exportSize, exportSize);
+            }
 
-          renderResult(ctx, {
-            rgbData: this.data.rgbData || [],
-            rgbWidth: this.data.rgbWidth,
-            rgbHeight: this.data.rgbHeight
-          }, { width: exportSize, height: exportSize });
+            renderResult(ctx, {
+              rgbData: this.data.rgbData || [],
+              gridData: this.data.gridData || [],
+              colorPalette: this.data.colorPalette || [],
+              rgbWidth: this.data.rgbWidth,
+              rgbHeight: this.data.rgbHeight
+            }, { width: exportSize, height: exportSize });
 
-          comp.exportTempFilePath({ width: exportSize, height: exportSize })
-            .then((path) => {
-              this._traceFlow('resultTemp:export:success', {
-                exportSize,
-                hasPath: !!path,
-                via: 'hidden-export-comp'
+            Promise.resolve(comp.exportTempFilePath({ width: exportSize, height: exportSize }))
+              .then((path) => {
+                this._traceFlow('resultTemp:export:success', {
+                  exportSize,
+                  hasPath: !!path,
+                  via: 'hidden-export-comp'
+                });
+                resolve(path);
+              })
+              .catch((err) => {
+                this._traceFlow('resultTemp:export:failed', {
+                  exportSize,
+                  errMsg: err && err.message ? err.message : String(err || ''),
+                  via: 'hidden-export-comp'
+                });
+                reject(err || new Error('result export failed'));
               });
-              releaseCanvas2dComp(comp);
-              resolve(path);
-            })
-            .catch((err) => {
-              this._traceFlow('resultTemp:export:failed', {
-                exportSize,
-                errMsg: err && err.message ? err.message : String(err || ''),
-                via: 'hidden-export-comp'
-              });
-              releaseCanvas2dComp(comp);
-              reject(err || new Error('result export failed'));
-            });
+          } catch (error) { reject(error); }
         }).exec();
       });
-    });
+    }).finally(() => releaseCanvas2dComp(exportComp));
   },
 
   generateResultPreviewImage(force = false) {
-    if (this._resultPreviewGenerating || (this.data.renderedResultUrl && !force)) {
+    if (this.data.rasterState.result || this._resultPreviewGenerating || (this.data.renderedResultUrl && !force)) {
       return;
     }
 
     this._resultPreviewGenerating = true;
-    this._exportResultTempImage()
+    const pending = this._exportResultTempImage();
+    this._resultPreviewJob = pending;
+    return pending
       .then((path) => {
+        if (this._resultPreviewJob !== pending || !patternOp.current(this)) return;
         if (path) {
           const update = { renderedResultUrl: path };
           if (this.data.activeTab === 'result') {
@@ -1627,14 +1772,21 @@ Page({
           }
           this.setData(update);
         }
-        this._resultPreviewGenerating = false;
       })
-      .catch(() => {
+      .catch(() => {})
+      .finally(() => {
+        if (this._resultPreviewJob !== pending) return;
+        this._resultPreviewJob = null;
         this._resultPreviewGenerating = false;
       });
   },
 
   _exportPatternWith2d(options = {}) {
+    return this._queueResultExport('pattern', !!options.withWatermark,
+      check => this._renderPatternWith2d(options, check));
+  },
+
+  _renderPatternWith2d(options, check) {
     const { withWatermark = false } = options;
     this._traceFlow('patternTemp:export:start', { withWatermark });
     const { gridData, colorPalette } = this._getRenderableLegacyData();
@@ -1646,13 +1798,17 @@ Page({
     const gridRows = gridData.length;
     const gridCols = (gridData[0] && gridData[0].length) || gridRows;
 
+    let exportComp;
     return waitCanvas2dReady(this, 'patternExport2dComp', {
       label: 'pattern-export',
       maxCompRetry: 15,
       maxCtxRetry: 20
     }).then(async ({ comp, ctx }) => {
+      exportComp = comp;
+      check();
       const boardSize = patternBoardSize(gridRows, gridCols);
       const latestWatermark = await getWatermarkConfig();
+      check();
       const latestAppName = latestWatermark.appName || this.data.appName || '';
       const latestWatermarkConfig = latestWatermark.watermarkConfig || this.data.watermarkConfig || null;
       this.setData({
@@ -1710,7 +1866,6 @@ Page({
           height: layout.totalHeight,
           withWatermark
         });
-        releaseCanvas2dComp(comp);
         return path;
       }).catch((err) => {
         this._traceFlow('patternTemp:export:failed', {
@@ -1719,14 +1874,13 @@ Page({
           height: layout.totalHeight,
           withWatermark
         });
-        releaseCanvas2dComp(comp);
         throw err;
       });
-    });
+    }).finally(() => releaseCanvas2dComp(exportComp));
   },
   // 保存渲染的色号图（使用高分辨率渲染）
   generatePatternPreviewImage(force = false) {
-    if (this._patternPreviewGenerating || (this.data.renderedPatternUrl && !force)) {
+    if (this.data.rasterState.pattern || this._patternPreviewGenerating || (this.data.renderedPatternUrl && !force)) {
       return;
     }
 
@@ -1737,8 +1891,17 @@ Page({
       hasPatternData: !!this.data.hasPatternData
     });
 
-    this._exportPatternWith2d({ withWatermark: true })
+    const pending = this._exportPatternWith2d({ withWatermark: true });
+    this._patternPreviewJob = pending;
+    const onMissingChart = () => {
+      if (this._patternPreviewJob === pending && patternOp.current(this)
+          && this._patternVisible !== false && this.data.activeTab === 'pattern'
+          && this.data.isHydrated && this.data.hasPatternData && !this.data.showGeneratingOverlay
+          && !this.data.renderedPatternUrl) this._failResultRaster('pattern');
+    };
+    return pending
       .then((path) => {
+        if (this._patternPreviewJob !== pending || !patternOp.current(this)) return;
         if (path) {
           const update = { renderedPatternUrl: path };
           if (this.data.activeTab === 'pattern') {
@@ -1752,77 +1915,72 @@ Page({
               renderedPatternLen: this.data.renderedPatternUrl ? this.data.renderedPatternUrl.length : 0
             });
           });
+        } else {
+          onMissingChart();
+          this._traceFlow('patternTemp:generate:failed', { errMsg: 'EMPTY_PREVIEW_PATH' });
+          return;
         }
         this._traceFlow('patternTemp:generate:success', {
           hasPath: !!path,
           pathLen: path ? String(path).length : 0
         });
-        this._patternPreviewGenerating = false;
       })
       .catch((err) => {
+        onMissingChart();
         this._traceFlow('patternTemp:generate:failed', {
           errMsg: err && (err.errMsg || err.message) ? (err.errMsg || err.message) : String(err || '')
         });
+      })
+      .finally(() => {
+        if (this._patternPreviewJob !== pending) return;
+        this._patternPreviewJob = null;
         this._patternPreviewGenerating = false;
       });
   },
 
   // 保存渲染的色号图（使用高分辨率渲染）
   savePatternCanvas() {
-    this.setData({ saving: true, savingToAlbum: true });
-
-    this._exportPatternWith2d({ withWatermark: true })
-      .then((path) => {
-        if (!path) throw new Error('empty path');
-        this.setData({ renderedPatternUrl: path });
-        this.saveToAlbum(path);
-      })
-      .catch((err) => {
-        console.error('保存色号图失败', err);
-        this.setData({ saving: false, savingToAlbum: false });
-        wx.showToast({ title: '保存失败', icon: 'none' });
-      });
+    return this._saveResultExport('pattern');
   },
 
   // 保存渲染的效果图（2D 导出）
   saveResultCanvas() {
-    this.setData({ saving: true, savingToAlbum: true });
-    if (this.data.renderedResultUrl) {
-      this.saveToAlbum(this.data.renderedResultUrl);
-      return;
-    }
+    return this._saveResultExport('result');
+  },
 
-    this._exportResultTempImage()
+  _saveResultExport(kind) {
+    const isCurrentAction = this._resultImageActionCurrent();
+    if (!isCurrentAction()) return Promise.resolve();
+    const job = {};
+    this._resultAlbumExport = job;
+    const current = () => this._resultAlbumExport === job && isCurrentAction();
+    this.setData({ saving: true, savingToAlbum: true });
+    const field = kind === 'pattern' ? 'renderedPatternUrl' : 'renderedResultUrl';
+    const pending = kind === 'pattern' ? this._exportPatternWith2d({ withWatermark: true })
+      : this.data.renderedResultUrl ? Promise.resolve(this.data.renderedResultUrl) : this._exportResultTempImage();
+    return pending
       .then((path) => {
+        if (!current()) return;
         if (!path) throw new Error('empty path');
-        this.setData({ renderedResultUrl: path });
-        this.saveToAlbum(path);
+        this.setData({ [field]: path });
+        return this.saveToAlbum(path);
       })
-      .catch((err) => {
-        console.error('保存效果图失败', err);
-        this.setData({ saving: false, savingToAlbum: false });
-        wx.showToast({ title: '保存失败', icon: 'none' });
+      .catch(err => {
+        if (current()) wx.showToast({ title: err && err.code === 'PATTERN_CANVAS_LAYOUT_LIMIT' ? '图纸过大，请减小尺寸后重试' : '保存失败，请重试', icon: 'none' });
+      })
+      .finally(() => {
+        if (this._resultAlbumExport !== job) return;
+        this._resultAlbumExport = null;
+        if (patternOp.current(this)) this.setData({ saving: false, savingToAlbum: false });
       });
   },
 
   saveToAlbum(filePath) {
-    wx.saveImageToPhotosAlbum({
-      filePath,
-      success: () => { this.setData({ saving: false, savingToAlbum: false }); wx.showToast({ title: '已保存到相册', icon: 'success' }); },
-      fail: (err) => {
-        this.setData({ saving: false, savingToAlbum: false });
-        if (err.errMsg && err.errMsg.includes('auth deny')) {
-          wx.showModal({ title: '需要授权', content: '请在设置中允许访问相册', confirmText: '去设置',
-            success: (r) => { if (r.confirm) wx.openSetting(); } });
-        } else {
-          wx.showToast({ title: '保存失败', icon: 'error' });
-        }
-      }
-    });
+    return patternOp.saveAlbum(this, filePath);
   },
 
   handleToggleEditMode() {
-    const { mappedPixelData, gridData, colorPalette, gridSize, brandName, colorCount, sourceType, draftId, boxId, historyId, taskId, originalUrl, currentPreviewUrl, patternNameInput } = this.data;
+    const { mappedPixelData, gridData, colorPalette, gridSize, brandName, colorCount, sourceType, draftId, boxId, historyId, taskId, sourceUrl, originalUrl, currentPreviewUrl, patternNameInput } = this.data;
     if (!mappedPixelData || !mappedPixelData.length) {
       wx.showToast({ title: '暂无可编辑图纸', icon: 'none' });
       return;
@@ -1833,13 +1991,18 @@ Page({
       wx.showToast({ title: '图纸数据不完整', icon: 'none' });
       return;
     }
+    const editGuard = require('../../utils/pattern-edit-guard');
+    if (!editGuard.dimensions(gridData)) { wx.showToast({ title: editGuard.INVALID_GRID_TIP, icon: 'none' }); return; }
 
-    const storageKey = 'draw_edit_' + Date.now();
     analytics.track('preview_edit_click', {
       pattern_source: sourceType || (boxId ? 'box' : (historyId ? 'history' : (draftId ? 'draft' : 'free_convert'))),
       pattern_id: boxId || historyId || draftId || taskId || ''
     });
-    storage.setJSON(storageKey, {
+    if (this._stableDocument && !wireId(historyId)) {
+      wx.showToast({ title: '原图尚未保存，请先重试保存', icon: 'none' });
+      return;
+    }
+    const handoff = editGuard.revisionHandoff({
       gridSize,
       gridData,
       colorPalette,
@@ -1850,147 +2013,90 @@ Page({
       boxId: boxId || null,
       historyId: historyId || null,
       taskId: taskId || null,
-      sourceUrl: originalUrl || currentPreviewUrl || '',
+      sourceUrl: sourceUrl || originalUrl || currentPreviewUrl || '',
       name: patternNameInput || ''
     });
-
-    wx.navigateTo({
-      url: '/pages/draw/draw?source=result&storageKey=' + storageKey
-    });
-  },
-
-  onEnterFocusMode() {
-    const { boxId, isSaved, renderedPatternUrl, colorPalette } = this.data;
-    if (!isSaved || !boxId) {
-      wx.showToast({ title: '请先保存到图纸箱', icon: 'none' });
-      return;
-    }
-    
-    // 传递 patternUrl 和 colorStats 给沉浸模式
-    let url = '/pages/focus-mode/focus-mode?boxId=' + boxId;
-    
-    // 如果有预渲染的色号图，传递给沉浸模式
-    if (renderedPatternUrl) {
-      url += '&patternUrl=' + encodeURIComponent(renderedPatternUrl);
-    }
-    
-    // 传递色盘数据
-    if (colorPalette && colorPalette.length > 0) {
-      url += '&colorStats=' + encodeURIComponent(JSON.stringify(colorPalette));
-    }
-    
-    wx.navigateTo({ url });
-  },
-
-  onSaveToMyPatterns() {
-    ensureProfileComplete().then((ok) => {
-      if (!ok) return;
-      const { isSaved, boxId } = this.data;
-
-      if (isSaved || boxId) {
-        wx.showToast({ title: '已保存到图纸箱', icon: 'none' });
-        return;
-      }
-
-      this.setData({ showNameModal: true, patternNameInput: '' });
-    });
-  },
-
-  onNameInput(e) {
-    this.setData({ patternNameInput: e.detail.value || '' });
-  },
-
-  onCloseNameModal() {
-    this.setData({ showNameModal: false });
-  },
-
-  onConfirmSavePattern() {
-    if (this.data.savingToBox) return;
-    const { patternNameInput, historyId, sourceType } = this.data;
-    const name = (patternNameInput || '').trim() || generatePatternName();
-
-    // 计算总格子数
-    const gridSize = this.data.gridSize;
-    const focusTotalCells = gridSize * gridSize;
-    // 计算已完成的格子数（沉浸模式进度）
-    const completedCells = this._getCompletedCells ? this._getCompletedCells() : 0;
-
-    const postBoxSave = (sourceUrl) => {
-      const mappedPixelData = this._getMappedForPersistence();
-      analytics.track('preview_save_click', {
-        pattern_source: sourceType || 'free_convert',
-        pattern_id: historyId || '',
-        target_container: 'pattern_box'
+    if (this.data.privateOriginal && (wireId(historyId) || wireId(boxId))) {
+      Object.assign(handoff, {
+        editSourceType: 'DIRECT_IMAGE', sourceUrl: '',
+        historyId: wireId(historyId), sourceBoxId: wireId(historyId) ? null : wireId(boxId)
       });
-      request.post('/box/save', {
-        name: name,
-        sourceType: sourceType || 'LOCAL',
-        brand: this.data.brandName,
-        colorCount: this.data.colorCount,
-        gridSize: gridSize,
-        mappedPixelData: JSON.stringify(mappedPixelData),
-        historyId: historyId || null,
-        sourceUrl: sourceUrl || '',
-        // 沉浸模式进度
-        focusTotalCells: focusTotalCells,
-        focusCompletedCells: completedCells,
-        focusProgress: focusTotalCells > 0 ? Math.round(completedCells / focusTotalCells * 100) : 0,
-      })
-        .then((box) => {
-          const newBoxId = box && box.id ? box.id : (box && box.boxId ? box.boxId : (box && box.box && box.box.id ? box.box.id : null));
-          this.setData({
-            isSaved: true,
-            showNameModal: false,
-            patternNameInput: name,
-            boxId: newBoxId,
-            savingToBox: false
-          });
-          wx.showToast({ title: '已保存到图纸箱', icon: 'success' });
-          analytics.track('pattern_box_save_result', {
-            result: 'success',
-            pattern_id: newBoxId || '',
-            pattern_source: sourceType || 'free_convert'
-          }, { immediate: true });
-          this._showCapacityFullIfNeeded(box);
-        })
-        .catch((err) => {
-          this.setData({ savingToBox: false });
-          showRequestErrorToast(err, '保存失败，请重试');
-          analytics.track('pattern_box_save_result', {
-            result: 'fail',
-            fail_reason: 'server_error',
-            pattern_source: sourceType || 'free_convert'
-          }, { immediate: true });
-        });
-    };
-
-    this.setData({ savingToBox: true });
-    const currentSourceUrl = this.data.sourceUrl || '';
-    const originalUrl = this.data.originalUrl || '';
-    if (isValidRemoteUrl(currentSourceUrl)) {
-      postBoxSave(currentSourceUrl);
-      return;
     }
-    if (isValidRemoteUrl(originalUrl)) {
-      postBoxSave(originalUrl);
-      return;
-    }
+    const storageKey = patternOp.stageEditHandoff(handoff);
+    if (!storageKey) { wx.showToast({ title: patternOp.EDIT_STORAGE_TIP, icon: 'none' }); return; }
 
-    uploadImageIfNeeded(originalUrl).then((cosSourceUrl) => {
-      if (cosSourceUrl) {
-        this.setData({ originalUrl: cosSourceUrl, sourceUrl: cosSourceUrl });
-      }
-      postBoxSave(cosSourceUrl || '');
-    }).catch(() => {
-      postBoxSave('');
-    });
+    patternOp.openStagedEditor(storageKey, 'result');
   },
+
+  ...flow.panelMethods(async (page, selected) => ({
+    original: page.data.originalUrl,
+    effect: selected.includes('effect') ? (page.data.renderedResultUrl || await page._exportResultTempImage()) : '',
+    codes: selected.includes('codes') ? (page.data.renderedPatternUrl || await page._exportPatternWith2d({ withWatermark: true })) : ''
+  }), (page, selected) => {
+    const revision = page._resultDocumentRevision || 0, original = page.data.originalUrl;
+    return () => (page._resultDocumentRevision || 0) === revision
+      && (!selected.includes('original') || page.data.originalUrl === original);
+  }),
+
+  async saveFlowSnapshot(name, api, automaticName) {
+    if (this._stableDocument && !this.data.historyId) {
+      const document = this._stableDocument;
+      const current = this._resultImageActionCurrent();
+      const parent = patternOp.capture(this, () => current() && document === this._stableDocument);
+      await require('../../utils/stable-pattern').retrySave(this, parent);
+      parent.check();
+      if (!this.data.historyId) throw new Error(this.data.stableSaveError || '历史尚未保存，请稍后重试。');
+    }
+    if (this.data.historyId || this.data.draftId) {
+      const source = this.data.historyId ? { type: 'HISTORY', id: String(this.data.historyId), version: null }
+        : { type: 'DRAFT', id: String(this.data.draftId), version: this._trustedDraftToken };
+      const owner = this._patternOwner, epoch = this._patternEpoch;
+      return require('../../utils/trusted-box-save').save(api, owner, source, name, wx,
+        () => patternOp.current(this) && this._patternOwner === owner && this._patternEpoch === epoch, automaticName);
+    }
+    const mappedPixelData = this._getMappedForPersistence();
+    if (!mappedPixelData || !mappedPixelData.length) throw new Error('PATTERN_NOT_READY');
+    const payload = { name, sourceType: this.data.sourceType || 'LOCAL',
+      brand: this.data.brandName, colorCount: this.data.colorCount, gridSize: this.data.gridSize,
+      mappedPixelData: JSON.stringify(mappedPixelData), sourceUrl: this.data.sourceUrl || this.data.originalUrl || '' };
+    // Preserve provenance. The isolated protocol explicitly rejects unsupported
+    // nonempty source URLs instead of uploading or silently dropping the URL.
+    const owner = this._patternOwner, epoch = this._patternEpoch;
+    const ownerKey = await require('../../utils/pattern-recovery').resolveKey(api, owner);
+    const current = () => patternOp.current(this) && this._patternOwner === owner && this._patternEpoch === epoch;
+    if (!current()) throw new Error('OPERATION_CANCELLED');
+    const protocol = require('../../utils/save-protocol');
+    if (!this._resultSaveProtocolIdentity) this._resultSaveProtocolIdentity = this._resultSaveRouteIdentity
+      ? protocol.sha256(String(this._resultSaveRouteIdentity)) : await protocol.randomRequestId(wx);
+    if (!current()) throw new Error('OPERATION_CANCELLED');
+    const result = await require('../../utils/save-protocol-storage').saveResult(api, ownerKey, payload, wx, current, this._resultSaveProtocolIdentity);
+    const latest = this._getMappedForPersistence();
+    result.protocolSnapshotMatches = result.protocolSnapshotMatches
+      && payload.mappedPixelData === JSON.stringify(latest)
+      && payload.brand === this.data.brandName && payload.gridSize === this.data.gridSize
+      && payload.colorCount === this.data.colorCount;
+    return result;
+  },
+  onEnterFocusMode() {
+    return flow.saveAndAct(this, 'focus', (name, api, automaticName) => this.saveFlowSnapshot(name, api, automaticName), this._resultImageActionCurrent());
+  },
+  onPrimaryPatternAction() { return this.data.boxId ? this.onEnterFocusMode() : this.onSaveToMyPatterns(); },
+  onSaveToMyPatterns() {
+    return flow.saveAndAct(this, 'save', (name, api, automaticName) => this.saveFlowSnapshot(name, api, automaticName), this._resultImageActionCurrent());
+  },
+  onConfirmSavePattern() { return this.onSaveToMyPatterns(); },
+  onNameInput(e) { this.setData({ patternNameInput: e.detail.value || '' }); },
+  onCloseNameModal() { this.setData({ showNameModal: false }); },
 
   _showCapacityFullIfNeeded(result) {
     showCapacityFullIfNeeded(result, { type: 'box' });
   },
 
   onSaveToHistory() {
+    if (this._stableDocument) {
+      if (this.data.historyId) { wx.showToast({ title: '已保存到时光机', icon: 'none' }); return; }
+      return this.onRetryStableSave();
+    }
     ensureProfileComplete().then((ok) => {
       if (!ok) return;
       const mappedPixelData = this._getMappedForPersistence();
@@ -2007,7 +2113,7 @@ Page({
         return;
       }
       
-      request.post('/history/save', {
+      this._ownedRequest.post('/history/save', {
         sourceType: 'LOCAL',
         brand: brandName,
         colorCount: colorCount,
@@ -2033,7 +2139,7 @@ Page({
       generatingMode: mode,
       showGeneratingOverlay: true,
       generatingTimeout: false,
-      generatingLoadingText: mode === 'ai' ? 'AI 正在施展魔法...' : '正在采样图片...',
+      generatingLoadingText: mode === 'ai' ? 'AI 正在生成…' : '正在采样图片...',
       isHydrated: false,
       renderedResultUrl: '',
       renderedPatternUrl: ''
@@ -2042,16 +2148,7 @@ Page({
     this._overlayWaitForResult = false;
     this._overlayWaitForPattern = false;
 
-    if (this._overlaySafetyTimer) {
-      clearTimeout(this._overlaySafetyTimer);
-      this._overlaySafetyTimer = null;
-    }
-    this._overlaySafetyTimer = setTimeout(() => {
-      if (this.data.showGeneratingOverlay) {
-        console.warn('[result][overlay] safety timeout reached, keep overlay and show timeout actions');
-        this.setData({ generatingTimeout: true });
-      }
-    }, 12000);
+    this._armGeneratingWaitTimer();
 
     if (this._generateTimeoutTimer) {
       clearTimeout(this._generateTimeoutTimer);
@@ -2068,7 +2165,7 @@ Page({
 
     const imageUrl = decodeURIComponent((options && options.imageUrl) || '');
 
-    console.log('[result] startGenerateFlow params', {
+    diagnostics.log('[result] startGenerateFlow params', {
       mode,
       imageUrl: imageUrl ? imageUrl.slice(0, 100) : '',
       gridSize: parseInt(options && options.gridSize, 10) || 64,
@@ -2076,7 +2173,7 @@ Page({
     });
 
     if (!imageUrl) {
-      console.error('[result] startGenerateFlow imageUrl is empty');
+      diagnostics.error('[result] startGenerateFlow imageUrl is empty');
       this._finishGeneratingOverlay();
       wx.showModal({
         title: '图片丢失',
@@ -2135,7 +2232,7 @@ Page({
       this._flowStep = 0;
     }
     this._flowStep = (this._flowStep || 0) + 1;
-    console.log('[result][flow]', {
+    diagnostics.log('[result][flow]', {
       sid: this._flowSessionId,
       step: this._flowStep,
       stage,
@@ -2151,7 +2248,7 @@ Page({
   },
 
   _finishGeneratingOverlay() {
-    console.log('[result][overlay] finish requested', {
+    diagnostics.log('[result][overlay] finish requested', {
       hold: !!this._holdOverlayUntilRendered,
       waitResult: !!this._overlayWaitForResult,
       waitPattern: !!this._overlayWaitForPattern,
@@ -2178,21 +2275,33 @@ Page({
 
   onGoMyPatterns() {
     this._finishGeneratingOverlay();
-    wx.redirectTo({ url: '/pages/my-patterns/my-patterns' });
+    flowNavigation.open('/pages/my-patterns/my-patterns');
+  },
+
+  _armGeneratingWaitTimer() {
+    if (this._overlaySafetyTimer) clearTimeout(this._overlaySafetyTimer);
+    this._overlaySafetyTimer = null;
+    if (!this.data.showGeneratingOverlay) return;
+    this._overlaySafetyTimer = setTimeout(() => {
+      this._overlaySafetyTimer = null;
+      if (this.data.showGeneratingOverlay) this.setData({ generatingTimeout: true });
+    }, 12000);
   },
 
   onKeepWaiting() {
+    if (!this.data.showGeneratingOverlay) return;
     this.setData({ generatingTimeout: false });
+    this._armGeneratingWaitTimer();
   },
 
   startAiGenerateInResult(prompt, style, size) {
-    this._setGeneratingText('AI 正在施展魔法...');
+    this._setGeneratingText('AI 正在生成…');
 
     this._generateTimeoutTimer = setTimeout(() => {
       this.setData({ generatingTimeout: true });
     }, 30000);
 
-    request.post('/bead/pattern-ai-text', { prompt, style, size })
+    this._ownedRequest.post('/bead/pattern-ai-text', { prompt, style, size })
       .then((data) => {
         const mapped = (data && data.mappedPixelData) ? data.mappedPixelData : [];
 
@@ -2216,7 +2325,7 @@ Page({
           return;
         }
 
-        request.post('/history/save', {
+        this._ownedRequest.post('/history/save', {
           sourceType: 'AI',
           brand: (data.brand || 'MARD'),
           colorCount: Number(data.colorCount || 0),
@@ -2226,14 +2335,14 @@ Page({
           sourceUrl: data.originalUrl || data.sourceUrl || ''
         })
           .catch((err) => {
-            console.warn('[result-ai] 自动保存时光机失败，不影响结果页', err);
+            diagnostics.warn('[result-ai] 自动保存时光机失败，不影响结果页', err);
           })
           .finally(closeOverlayAndLoad);
       })
       .catch((err) => {
         this._finishGeneratingOverlay();
         if (err && err.message === 'PROFILE_INCOMPLETE') {
-          wx.navigateBack({ delta: 1 });
+          wx.navigateBack({ delta: 1, fail: () => flowNavigation.open('/pages/convert/convert') });
           return;
         }
         wx.showModal({
@@ -2245,7 +2354,9 @@ Page({
       });
   },
 
+  onRetryStableSave() { return require('../../utils/stable-pattern').retrySave(this); },
   startImageGenerateInResult(imageUrl, gridSize, brand, colorCount, pixelationMode, similarityThreshold, mirrorOn, flowId) {
+    if (appConfig.USE_STABLE_PATTERN_V1) return require('../../utils/stable-pattern').convert(this, imageUrl, gridSize, brand, colorCount, pixelationMode, mirrorOn);
     this._flowId = flowId || this._flowId || '';
     const analyticsStartAt = Date.now();
     this._setGeneratingText('正在采样图片...');
@@ -2314,16 +2425,13 @@ Page({
         });
         const converted = this._deriveLegacyFromMapped(mappedPixelData);
 
-        const buildResult = (cosImageUrl) => {
+        const buildResult = () => {
           this._traceFlow('imageFlow:buildResult', {
-            cosUrlType: getPathType(cosImageUrl),
-            cosUrlLen: cosImageUrl ? String(cosImageUrl).length : 0,
             mappedLen: mappedPixelData.length,
             colorStatsLen: colorStats.length
           });
-          console.log('[result] buildResult 开始，cosImageUrl:', cosImageUrl, 'length:', cosImageUrl ? cosImageUrl.length : 0);
 
-          const displayOriginalUrl = cosImageUrl || sourceImageUrl || '';
+          const displayOriginalUrl = sourceImageUrl || '';
           const resultData = {
             id: 'BP' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6).toUpperCase(),
             resultToken: 'RT' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10),
@@ -2333,7 +2441,7 @@ Page({
             sourceType: 'LOCAL',
             mirrorOn: !!mirrorOn,
             originalUrl: displayOriginalUrl,
-            sourceUrl: cosImageUrl || '', // 只使用 COS URL，不 fallback 到临时路径
+            sourceUrl: '',
             mappedPixelData,
             colorStats,
             gridData: converted.gridData || [],
@@ -2341,73 +2449,48 @@ Page({
             rgbData: converted.rgbData || []
           };
 
-          console.log('[result] buildResult resultData 创建完成', {
+          diagnostics.log('[result] buildResult resultData 创建完成', {
             'originalUrl': resultData.originalUrl,
             'originalUrl.length': resultData.originalUrl ? resultData.originalUrl.length : 0,
             'sourceUrl': resultData.sourceUrl,
             'sourceUrl.length': resultData.sourceUrl ? resultData.sourceUrl.length : 0
           });
 
-          return request.post('/history/save', {
+          return this._ownedRequest.post('/history/save', {
             sourceType: 'LOCAL',
             brand,
             colorCount: colorStats.length,
             name: '记录#' + Date.now(),
             gridSize,
             mappedPixelData: JSON.stringify(mappedPixelData),
-            sourceUrl: cosImageUrl || '' // 只使用 COS URL
+            sourceUrl: ''
           }).then((history) => {
             if (history && history.id) resultData.historyId = history.id;
-            console.log('[result] 时光机保存成功，historyId:', history && history.id);
+            diagnostics.log('[result] 时光机保存成功，historyId:', history && history.id);
           }).catch((err) => {
-            console.error('[result] 时光机保存失败', err);
+            diagnostics.error('[result] 时光机保存失败', err);
           }).finally(() => {
             this._traceFlow('imageFlow:loadDataFromMemory:start', {
-              resultToken: resultData.resultToken,
+              hasResult: !!resultData.resultToken,
               historyId: resultData.historyId || null,
               hasRgbData: !!(resultData.rgbData && resultData.rgbData.length),
               hasGridData: !!(resultData.gridData && resultData.gridData.length),
               hasPalette: !!(resultData.colorPalette && resultData.colorPalette.length)
             });
-            console.log('[result] 准备调用 loadDataFromMemory，originalUrl:', resultData.originalUrl ? resultData.originalUrl.slice(0, 100) : '(空)');
+            diagnostics.log('[result] 准备调用 loadDataFromMemory，originalUrl:', resultData.originalUrl ? resultData.originalUrl.slice(0, 100) : '(空)');
             this.loadDataFromMemory(resultData);
           });
         };
 
-        // 先上传原图到 COS，再保存
-        const sourceImageUrl = samplingImageUrl || imageUrl;
-        console.log('[result] startImageGenerateInResult upload check', {
-          samplingImageUrl: samplingImageUrl ? samplingImageUrl.slice(0, 100) : '',
-          imageUrl: imageUrl ? imageUrl.slice(0, 100) : '',
-          sourceImageUrl: sourceImageUrl ? sourceImageUrl.slice(0, 100) : '',
-          pathType: getPathType(sourceImageUrl)
-        });
-
-        uploadImageIfNeeded(sourceImageUrl).then((cosUrl) => {
-          console.log('[result] startImageGenerateInResult upload result', {
-            'cosUrl': cosUrl,
-            'cosUrl.length': cosUrl ? cosUrl.length : 0,
-            isEmpty: !cosUrl
-          });
-
-          if (!cosUrl) {
-            console.warn('[result] 原图上传失败或为空，将无法保存到图纸箱');
-          }
-
-          console.log('[result] 准备调用 buildResult，cosUrl:', cosUrl, 'length:', cosUrl ? cosUrl.length : 0);
-          analytics.track('convert_generate_result', {
-            result: 'success',
-            duration_ms: Date.now() - analyticsStartAt,
-            pattern_source: 'free_convert',
-            size: gridSize,
-            bead_brand: brand,
-            color_count: colorCount
-          }, { immediate: true });
-          buildResult(cosUrl);
-        }).catch((err) => {
-          console.error('[result] startImageGenerateInResult upload error', err);
-          buildResult(''); // 上传失败时仍然继续，但 sourceUrl 为空
-        });
+        analytics.track('convert_generate_result', {
+          result: 'success',
+          duration_ms: Date.now() - analyticsStartAt,
+          pattern_source: 'free_convert',
+          size: gridSize,
+          bead_brand: brand,
+          color_count: colorCount
+        }, { immediate: true });
+        return buildResult();
       })
       .catch((err) => {
         this._traceFlow('imageFlow:failed', {
@@ -2424,7 +2507,7 @@ Page({
           color_count: colorCount
         }, { immediate: true });
         if (err && err.message === 'PROFILE_INCOMPLETE') {
-          wx.navigateBack({ delta: 1 });
+          wx.navigateBack({ delta: 1, fail: () => flowNavigation.open('/pages/convert/convert') });
           return;
         }
         wx.showModal({
@@ -2450,7 +2533,7 @@ Page({
             similarityThreshold,
             mirrorOn
           });
-          return request.postPatternExperiment(path, {
+          return this._ownedRequest.postPatternExperiment(path, {
             brand,
             colorCount: Number(colorCount || 0),
             gridSize: Number(gridSize || 48),
@@ -2466,7 +2549,7 @@ Page({
             ? Math.max(Number(processed.metrics.rows || 0), Number(processed.metrics.cols || 0))
             : gridSize;
 
-          const buildExperimentalResult = (cosImageUrl) => {
+          const buildExperimentalResult = () => {
             const resultData = {
               id: 'BP' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6).toUpperCase(),
               resultToken: 'RT' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10),
@@ -2475,8 +2558,8 @@ Page({
               colorCount: colorStats.length,
               sourceType: 'LOCAL',
               mirrorOn: !!mirrorOn,
-              originalUrl: cosImageUrl || experimentalSourceImageUrl || '',
-              sourceUrl: cosImageUrl || '',
+              originalUrl: experimentalSourceImageUrl || '',
+              sourceUrl: '',
               mappedPixelData,
               colorStats,
               gridData: (processed && processed.gridData) || converted.gridData || [],
@@ -2484,18 +2567,18 @@ Page({
               rgbData: converted.rgbData || []
             };
 
-            return request.post('/history/save', {
+            return this._ownedRequest.post('/history/save', {
               sourceType: 'LOCAL',
               brand,
               colorCount: colorStats.length,
               name: '记录#' + Date.now(),
               gridSize: finalGridSize,
               mappedPixelData: JSON.stringify(mappedPixelData),
-              sourceUrl: cosImageUrl || ''
+              sourceUrl: ''
             }).then((history) => {
               if (history && history.id) resultData.historyId = history.id;
             }).catch((err) => {
-              console.error('[result] experimental history save failed', err);
+              diagnostics.error('[result] experimental history save failed', err);
             }).finally(() => {
               analytics.track('convert_generate_result', {
                 result: 'success',
@@ -2514,15 +2597,10 @@ Page({
             });
           };
 
-          return uploadImageIfNeeded(experimentalSourceImageUrl)
-            .then(buildExperimentalResult)
-            .catch((err) => {
-              console.error('[result] experimental upload failed', err);
-              return buildExperimentalResult('');
-            });
+          return buildExperimentalResult();
         })
         .catch((err) => {
-          console.warn('[result] experimental processing failed, fallback to legacy flow', err);
+          diagnostics.warn('[result] experimental processing failed, fallback to legacy flow', err);
           this._traceFlow('imageFlow:experimental-fallback', {
             errMsg: err && err.message ? err.message : String(err || '')
           });
@@ -2538,40 +2616,21 @@ Page({
     return '#' + [r, g, b].map((x) => ('0' + Math.max(0, Math.min(255, x)).toString(16)).slice(-2)).join('').toUpperCase();
   },
 
-  _sampleImage(imagePath, gridSize, mode) {
-    const SAMPLE_PX = 512;
-    return new Promise((resolve, reject) => {
-      wx.getImageInfo({
-        src: imagePath,
-        success: (info) => {
-          const ratio = info.width / info.height;
-          const sampW = ratio >= 1 ? SAMPLE_PX : Math.max(1, Math.round(SAMPLE_PX * ratio));
-          const sampH = ratio >= 1 ? Math.max(1, Math.round(SAMPLE_PX / ratio)) : SAMPLE_PX;
-
-          // 使用 Canvas 2D
-          getCanvas2d(this, 'beadSampleCanvas', sampW, sampH).then(({ canvas, ctx }) => {
-            // 加载并绘制图片
-            const img = canvas.createImage();
-            img.onload = () => {
-              ctx.drawImage(img, 0, 0, sampW, sampH);
-
-              // 获取像素数据
-              const imgData = ctx.getImageData(0, 0, sampW, sampH);
-              try {
-                resolve(this._sampleGrid(imgData.data, sampW, sampH, gridSize, mode));
-              } catch (e) {
-                reject(e);
-              }
-            };
-            img.onerror = (err) => {
-              reject(err);
-            };
-            img.src = imagePath;
-          }).catch(reject);
-        },
-        fail: reject
-      });
-    });
+  async _sampleImage(imagePath, gridSize, mode) {
+    const ticket = patternOp.begin(this);
+    const info = await patternOp.imageInfo(imagePath); ticket.check();
+    if (info.orientation && info.orientation !== 'up') throw new Error('图片方向未归正，请重新选择');
+    const ratio = info.width / info.height;
+    const width = ratio >= 1 ? 512 : Math.max(1, Math.round(512 * ratio));
+    const height = ratio >= 1 ? Math.max(1, Math.round(512 / ratio)) : 512;
+    const { canvas, ctx } = await patternOp.bounded(init2dCanvas(this, '#beadSampleCanvas')); ticket.check();
+    try {
+      resize2dCanvas({ canvas, ctx, width, height, dpr: 1 });
+      const image = await patternOp.loadImage(canvas, imagePath); ticket.check();
+      ctx.clearRect(0, 0, width, height); ctx.drawImage(image, 0, 0, width, height);
+      const pixels = ctx.getImageData(0, 0, width, height);
+      return this._sampleGrid(pixels.data, width, height, gridSize, mode);
+    } finally { resize2dCanvas({ canvas, ctx, width: 1, height: 1, dpr: 1 }); }
   },
 
   _sampleGrid(data, sw, sh, gridSize, mode) {
@@ -2599,16 +2658,15 @@ Page({
   },
 
   onBack() {
-    wx.navigateBack({ delta: 1 });
-  },
-
-  onColorTap(e) {
-    const { name, id, count } = e.currentTarget.dataset;
-    const message = name ? '#' + id + ' ' + name : '#' + id;
-    wx.showToast({ title: message + ' (' + count + '颗)', icon: 'none', duration: 2000 });
+    wx.navigateBack({ delta: 1, fail: () => flowNavigation.open('/pages/convert/convert') });
   },
 
   onUnload() {
+    this._invalidateResultExports();
+    this._savedResultLoad = null;
+    this._pendingSavedResultRoute = null;
+    this._cancelOriginalPrefetch();
+    this._finishGeneratingOverlay();
     // 清除渲染超时定时器，防止内存泄漏
     if (this._renderTimeout) {
       clearTimeout(this._renderTimeout);
@@ -2641,11 +2699,13 @@ Page({
     });
 
     const app = getApp();
-    if (this._routeResultToken && app && app.globalData && app.globalData.resultDataMap) {
+    if (patternOp.current(this) && this._routeResultToken && patternOp.currentHandoff(this._routeResultToken)
+        && app && app.globalData && app.globalData.resultDataMap) {
       delete app.globalData.resultDataMap[this._routeResultToken];
       try { storage.remove('resultData:' + this._routeResultToken); } catch (_) {}
     }
-    if (app && app.globalData && app.globalData.pendingResultData) {
+    if (patternOp.current(this) && app && app.globalData && app.globalData.pendingResultData
+        && patternOp.currentHandoff(app.globalData.pendingResultData.resultToken)) {
       const pendingToken = app.globalData.pendingResultData.resultToken || '';
       if (!this._routeResultToken || pendingToken === this._routeResultToken) {
         app.globalData.pendingResultData = null;
@@ -2672,7 +2732,7 @@ Page({
     const canvasId = detail.canvasId || '';
     if (!canvasId) return;
 
-    console.log('[result][canvas2d] onCanvas2dReady', {
+    diagnostics.log('[result][canvas2d] onCanvas2dReady', {
       canvasId,
       width: detail.width,
       height: detail.height,
@@ -2700,4 +2760,4 @@ Page({
   },
 
   noop() {}
-});
+}));

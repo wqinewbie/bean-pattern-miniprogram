@@ -1,6 +1,7 @@
 const request = require('../../utils/request');
 const { hasSession } = require('../../utils/profile-guard');
 const loginTrigger = require('../../utils/login-trigger');
+const creditUi = require('../../utils/credit-ui');
 
 Page({
   data: {
@@ -32,6 +33,7 @@ Page({
     // 状态
     canParticipate: true,
     participated: false,
+    claiming: false,
     remainQuota: 0,
     totalQuota: 0,
 
@@ -64,7 +66,8 @@ Page({
 
   // 加载活动详情
   async loadActivity() {
-    this.setData({ loading: true });
+    if (!this.data.activityCode) { this.setData({ loading: false, error: true, errorMessage: '活动链接已失效，请返回继续制作。' }); return; }
+    this.setData({ loading: true, error: false });
 
     try {
       const data = await request.get(`/activity/${this.data.activityCode}`);
@@ -199,6 +202,7 @@ Page({
   onActionButton() {
     const { buttonAction, buttonUrl, participated, canParticipate } = this.data;
 
+    if (this.data.claiming) return;
     if (!canParticipate) {
       wx.showToast({
         title: this.data.errorMessage || '无法参与',
@@ -217,7 +221,7 @@ Page({
 
     switch (buttonAction) {
       case 'CLAIM':
-        if (!this.checkLogin()) {
+        if (!hasSession()) {
           loginTrigger.showLogin(() => this.claimGift());
           return;
         }
@@ -225,12 +229,12 @@ Page({
         break;
       case 'NAVIGATE':
         if (buttonUrl) {
-          wx.navigateTo({ url: buttonUrl });
+          require('../../utils/flow-navigation').open(buttonUrl);
         }
         break;
       case 'EXTERNAL':
         if (buttonUrl) {
-          wx.navigateTo({ url: buttonUrl });
+          require('../../utils/flow-navigation').open(buttonUrl);
         }
         break;
       default:
@@ -243,6 +247,8 @@ Page({
 
   // 领取礼品
   async claimGift() {
+    if (this.data.claiming) return;
+    this.setData({ claiming: true });
     wx.showLoading({ title: '领取中...', mask: true });
 
     try {
@@ -266,15 +272,23 @@ Page({
     } catch (err) {
       wx.hideLoading();
       wx.showToast({
-        title: err.message || '领取失败',
+        title: creditUi.rewardError(err, '领取失败'),
         icon: 'none'
       });
+    } finally {
+      wx.hideLoading();
+      this.setData({ claiming: false });
     }
   },
 
   // 返回
   onBack() {
-    wx.navigateBack();
+    const openMake = () => require('../../utils/flow-navigation').open('/pages/convert/convert');
+    if (getCurrentPages().length > 1) {
+      wx.navigateBack({ fail: openMake });
+    } else {
+      openMake();
+    }
   },
 
   // 分享

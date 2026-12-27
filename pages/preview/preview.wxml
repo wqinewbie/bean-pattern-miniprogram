@@ -1,18 +1,29 @@
-<view class="container {{isAiStyle ? 'container--ai' : ''}}">
+<view wx:if="{{patternAccountInvalid}}" style="padding:80rpx"><text>登录状态已变化，请从自己的记录重新打开图纸。</text><button bindtap="onBack">返回</button></view>
+<view wx:else class="container">
 
   <page-nav-bar
     title="图纸预览"
-    subtitle="{{brandName}} · {{currentSize}}×{{currentSize}}"
+    subtitle="{{hasPatternData ? brandName + ' · ' + gridData[0].length + '×' + gridData.length : ''}}"
     nav-top="{{navTop}}"
-    bgColor="{{isAiStyle ? '#050505' : '#FFF9ED'}}"
-    titleColor="{{isAiStyle ? '#FFD54F' : '#5D4037'}}"
-    subtitleColor="{{isAiStyle ? 'rgba(255,213,79,0.7)' : '#A1887F'}}"
-    backIcon="{{isAiStyle ? '/assets/icons/lucide-arrow-left-gold.svg' : '/assets/icons/lucide-arrow-left-brown.svg'}}"
+    bgColor="#FFF9ED"
+    titleColor="#5D4037"
+    subtitleColor="#A1887F"
+    backIcon="/assets/icons/lucide-arrow-left-brown.svg"
     bind:back="onBack"/>
 
   <scroll-view scroll-y class="scroll-body">
+    <view wx:if="{{loadError}}" class="journey-state bp-state-card">
+      <text class="bp-body">{{loadError}}</text>
+      <button class="bp-primary" bindtap="onRetryLoad">重新打开图纸</button>
+      <block wx:if="{{sourceType === 'BOX' && isExperiencePattern && sourceTaskId}}">
+        <button class="bp-secondary" bindtap="onOpenGenerationRecord">查看来源生成记录</button>
+        <text class="bp-body">这里可查看生成时的图案，可能与入箱后编辑的版本不同。</text>
+      </block>
+      <button class="bp-secondary" bindtap="onManageFlowPatterns">查看我的图纸</button>
+    </view>
 
-    <view class="preview-card">
+    <view wx:else class="preview-card">
+      <text wx:if="{{hasPatternData && name}}" class="preview-record-name">{{name}}</text>
       <view class="preview-wrap">
         <view wx:if="{{loading || !isHydrated}}" class="preview-placeholder">
           <view class="preview-placeholder-dot"></view>
@@ -21,7 +32,11 @@
 
         <!-- 原图 -->
         <block wx:if="{{activeTab === 'original'}}">
-          <image wx:if="{{currentPreviewUrl}}" class="preview-img {{mirrorOn && !mirroredOriginalUrl ? 'preview-img--mirror' : ''}}" src="{{currentPreviewUrl}}" mode="aspectFit" bindtap="onPreviewImage"/>
+          <view wx:if="{{originalPreviewError}}" class="image-placeholder">
+            <text class="ph-text">原图暂未显示，图纸数据仍保留。</text>
+            <button class="bp-primary" bindtap="onRetryOriginalPreview" loading="{{originalPreviewRetrying}}" disabled="{{originalPreviewRetrying}}">重新加载原图</button>
+          </view>
+          <image wx:elif="{{currentPreviewUrl}}" class="preview-img {{mirrorOn && !mirroredOriginalUrl ? 'preview-img--mirror' : ''}}" src="{{currentPreviewUrl}}" data-src="{{currentPreviewUrl}}" data-version="{{originalPreviewVersion}}" binderror="onOriginalPreviewError" mode="aspectFit" bindtap="onPreviewImage"/>
           <view wx:elif="{{isHydrated}}" class="image-placeholder">
             <text class="ph-icon">🖼️</text>
             <text class="ph-text">暂无图片</text>
@@ -30,8 +45,12 @@
 
         <!-- 效果图 -->
         <block wx:elif="{{activeTab === 'result'}}">
-          <image wx:if="{{renderedResultUrl !== ''}}" class="preview-img" src="{{renderedResultUrl}}" mode="aspectFit" bindtap="onPreviewImage"/>
-          <bead-canvas2d wx:elif="{{hasResultData}}" id="resultCanvas2dComp" canvasId="resultCanvas2d" width="1024" height="1024" class="result-canvas" bind:ready="onCanvas2dReady" bind:error="onCanvas2dError" />
+          <view wx:if="{{previewImageErrors.result}}" class="image-placeholder">
+            <text class="ph-text">效果图暂未显示，图纸数据仍保留。</text>
+            <button class="bp-primary" data-kind="result" bindtap="onRetryPreviewImage">重新显示预览</button>
+          </view>
+          <image wx:elif="{{renderedResultUrl !== ''}}" class="preview-img bead-effect-image" src="{{renderedResultUrl}}" data-kind="result" data-src="{{renderedResultUrl}}" data-version="{{previewImageVersions.result}}" binderror="onPreviewRasterError" mode="aspectFit" bindtap="onPreviewImage"/>
+          <bead-canvas2d wx:elif="{{hasResultData}}" id="resultCanvas2dComp" data-version="{{previewImageVersions.result}}" canvasId="resultCanvas2d" width="1024" height="1024" class="result-canvas" bind:ready="onCanvas2dReady" bind:error="onCanvas2dError" />
           <view wx:elif="{{isHydrated}}" class="image-placeholder">
             <text class="ph-icon">🖼️</text>
             <text class="ph-text">暂无效果图数据</text>
@@ -40,8 +59,14 @@
 
         <!-- 色号图 -->
         <block wx:else>
-          <image wx:if="{{renderedPatternUrl !== ''}}" class="preview-img" src="{{renderedPatternUrl}}" mode="aspectFit" bindtap="onPreviewImage"/>
-          <bead-canvas2d wx:elif="{{hasPatternData}}" id="patternCanvas2dComp" canvasId="patternCanvas2d" width="1024" height="1024" class="pattern-canvas" bind:ready="onCanvas2dReady" bind:error="onCanvas2dError" />
+          <view wx:if="{{previewImageErrors.pattern}}" class="image-placeholder">
+            <text class="ph-text">色号图暂未显示，图纸数据仍保留。</text>
+            <button class="bp-primary" data-kind="pattern" bindtap="onRetryPreviewImage">重新显示预览</button>
+          </view>
+          <image wx:elif="{{renderedPatternUrl !== ''}}" class="preview-img" src="{{renderedPatternUrl}}" data-kind="pattern" data-src="{{renderedPatternUrl}}" data-version="{{previewImageVersions.pattern}}" binderror="onPreviewRasterError" mode="aspectFit" bindtap="onPreviewImage"/>
+          <view wx:elif="{{hasPatternData}}" class="image-placeholder">
+            <text class="ph-text">正在生成色号图…</text>
+          </view>
           <view wx:elif="{{isHydrated}}" class="image-placeholder">
             <text class="ph-icon">🖼️</text>
             <text class="ph-text">暂无色号图数据</text>
@@ -57,63 +82,38 @@
       </view>
 
       <!-- 操作按钮 -->
-      <view wx:if="{{isAiStyle}}" class="vip-ribbon">
+      <view wx:if="{{isAiStyle && !isExperiencePattern}}" class="vip-ribbon">
         <text class="vip-text">AI</text>
         <text wx:if="{{aiStyleTag && aiStyleTag !== 'AI'}}" class="vip-style">{{aiStyleTag}}</text>
       </view>
 
-      <view class="action-stack" wx:if="{{hasPatternData}}">
-        <view class="action-btn action-btn--edit" bindtap="handleToggleEditMode">
-          <text>进入图纸编辑模式</text>
-        </view>
-        <view class="action-btn action-btn--immersive {{canEnterFocusMode ? '' : 'action-btn--disabled'}}" bindtap="onEnterFocusMode">
-          <text>进入沉浸拼豆模式</text>
-        </view>
+      <text wx:if="{{hasPatternData}}" class="flow-summary">{{gridData[0].length}} × {{gridData.length}} 格 · {{colorPalette.length}} 色 · {{totalBeads}} 颗</text>
+      <text wx:if="{{compactDraftRecovery}}" class="flow-notice">{{compactDraftReadOnly ? '旧草稿的来源信息不完整，可预览或保存到相册。' : '当前显示旧草稿的恢复副本，可编辑后另存。'}}</text>
+      <text wx:if="{{isExperiencePattern}}" class="flow-notice">AI 生成体验版 · 结果仅供参考，可能与原图存在差异。</text>
+      <view class="flow-small-actions" wx:if="{{hasPatternData}}">
+        <text id="preview-edit-pattern" wx:if="{{!compactDraftReadOnly}}" bindtap="handleToggleEditMode">编辑图纸</text>
+        <text id="preview-rename-pattern" wx:if="{{boxId}}" bindtap="onRenameFlowPattern">重命名</text>
+        <text id="preview-generation-record" wx:if="{{sourceType === 'BOX' && isExperiencePattern && sourceTaskId}}" bindtap="onOpenGenerationRecord">生成记录</text>
       </view>
+      <view wx:if="{{boxId && hasPatternData}}" class="flow-saved-location" bindtap="onManageFlowPatterns">✓ 已保存到我的图纸 · 点击查看</view>
+      <text wx:if="{{flowSaveError}}" class="flow-error">{{flowSaveError}}</text>
+      <view wx:if="{{flowSaveError}}" class="flow-small-actions"><text wx:if="{{!boxId && (linkedHistoryBoxId || sourceType === 'BOX')}}" bindtap="onRetryLoad">重新核对图纸</text><text wx:else bindtap="onEnterFocusMode">重试保存并开始</text><text bindtap="onManageFlowPatterns">管理我的图纸</text></view>
     </view>
 
-    <view wx:if="{{colorPalette.length>0}}" class="stats-card">
-      <view class="stats-header">
-        <view class="stats-title-row">
-          <view class="stats-bar"></view>
-          <text class="stats-title">所需色号清单</text>
-        </view>
-        <text class="stats-count">共 {{colorPalette.length}} 色 / {{totalBeads}} 颗</text>
-      </view>
-      <view class="stats-grid">
-        <view wx:for="{{colorPalette}}" wx:key="id" class="stat-item">
-          <view class="stat-left">
-            <text class="stat-idx">{{index+1}}.</text>
-            <view class="stat-dot" style="background:rgb({{item.r}},{{item.g}},{{item.b}})"></view>
-            <view class="stat-info">
-              <text class="stat-id">{{item.id}}</text>
-            </view>
-          </view>
-          <text class="stat-count">x{{item.count}}</text>
-        </view>
-      </view>
+    <view wx:if="{{hasPatternData && colorPalette.length>0}}" class="stats-card">
+      <bead-kit id="material-kit" colors="{{colorPalette}}" total="{{totalBeads}}" brand="{{brandName}}" />
     </view>
 
-    <view style="height:160rpx"></view>
+    <text wx:if="{{linkedHistoryOpenError && linkedHistoryBoxId && !boxId}}" class="flow-error">{{linkedHistoryOpenError}}</text>
+    <button wx:if="{{linkedHistoryBoxId && !hasPatternData}}" bindtap="onOpenLinkedHistoryBox">查看关联图纸</button>
+    <view style="height:calc(190rpx + env(safe-area-inset-bottom))"></view>
   </scroll-view>
 
   <!-- 底部操作栏 -->
-  <view class="bottom-actions" wx:if="{{isHydrated}}">
-    <view class="bottom-actions-inner">
-      <view class="bottom-btn-slot bottom-btn-slot--album {{isFromBox || isSaved ? 'bottom-btn-slot--album-expanded' : ''}}">
-        <view class="bottom-btn bottom-btn--album {{savingToAlbum ? 'bottom-btn--loading' : ''}}" bindtap="onSaveImage" hover-class="none">
-          <text wx:if="{{!savingToAlbum}}">保存至相册</text>
-          <view wx:else class="btn-loading">
-            <view class="btn-spinner"></view>
-            <text class="btn-loading-text">处理中...</text>
-          </view>
-        </view>
-      </view>
-      <view class="bottom-btn-slot bottom-btn-slot--box {{isFromBox || isSaved ? 'bottom-btn-slot--box-hidden' : ''}}">
-        <view class="bottom-btn bottom-btn--box" bindtap="onSaveToMyPatterns">
-          <text>保存到图纸箱</text>
-        </view>
-      </view>
+  <view class="bottom-actions" wx:if="{{hasPatternData}}">
+    <view class="flow-fixed-actions">
+      <button class="flow-secondary-button" bindtap="onOpenSaveImages">保存到相册</button>
+      <button wx:if="{{!compactDraftReadOnly}}" class="flow-main-button" bindtap="onPrimaryPatternAction" loading="{{savingToBox}}" disabled="{{savingToBox || stableSavePending}}">{{savingToBox ? '正在保存' : (compactDraftRecovery ? '编辑为新草稿' : (boxId ? '开始拼豆' : (linkedHistoryBoxId ? '查看关联图纸' : (sourceType === 'BOX' ? '重新加载图纸' : '保存到我的图纸'))))}}</button>
     </view>
   </view>
 
@@ -126,23 +126,7 @@
     </view>
   </view>
 
-  <!-- 命名弹框 -->
-  <view wx:if="{{showNameModal}}" class="name-mask" bindtap="onCloseNameModal"></view>
-  <view class="name-modal {{showNameModal ? 'name-modal--show' : ''}}" catchtap="noop">
-    <view class="name-title">给图纸起个名字</view>
-    <input class="name-input" type="text" maxlength="20" value="{{patternNameInput}}" bindinput="onNameInput" placeholder="例如：柴犬像素摆件" placeholder-class="name-placeholder"/>
-    <view class="name-hint">不填则自动命名为 魔法图纸#日期时间</view>
-    <view class="name-actions">
-      <view class="name-btn name-btn--ghost" bindtap="onCloseNameModal">取消</view>
-      <view class="name-btn name-btn--main {{savingToBox ? 'name-btn--loading' : ''}}" bindtap="onConfirmSavePattern">
-        <text wx:if="{{!savingToBox}}">保存</text>
-        <view wx:else class="btn-loading">
-          <view class="btn-spinner" style="border-top-color:#3E2723"></view>
-          <text style="color:#3E2723;font-size:28rpx;font-weight:800">保存中...</text>
-        </view>
-      </view>
-    </view>
-  </view>
+  <include src="../result/flow-panels.wxml" />
 
   <!-- 隐藏的导出组件 -->
   <bead-canvas2d id="resultExport2dComp" canvasId="resultExport2d" width="1" height="1" autoInit="{{false}}" style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;" />

@@ -1,25 +1,10 @@
-<view class="container">
-  <view class="video-wrapper">
-    <video
-      id="videoPlayer"
-      class="video"
-      src="{{videoUrl}}"
-      controls
-      show-center-play-btn
-      show-play-btn
-      object-fit="contain"
-      enable-progress-gesture
-      binderror="onVideoError"
-      bindloadedmetadata="onVideoLoaded"
-    ></video>
+<view class="tutorial-page">
+  <page-nav-bar title="拼豆教程" bind:back="onBack" />
+  <view wx:if="{{videoUrl && !showError}}" class="video-wrapper"><video id="videoPlayer" class="video" src="{{videoUrl}}" controls show-center-play-btn show-play-btn object-fit="contain" enable-progress-gesture binderror="onVideoError" bindloadedmetadata="onVideoLoaded" /></view>
+  <view wx:if="{{showError || !videoUrl}}" class="bp-state-card">
+    <text class="bp-state-title">{{showError ? '视频暂未加载' : '暂无可播放的教程'}}</text>
+    <text class="bp-state-copy">{{showError ? '请检查网络后重试，你也可以先查看文字帮助。' : '当前链接未提供视频，可以从帮助中心了解制作步骤。'}}</text>
+    <button wx:if="{{showError && videoUrl}}" class="bp-primary" bindtap="onRetry">重新加载视频</button><button class="bp-secondary help-button" bindtap="onHelp">查看文字帮助</button>
   </view>
-  
-  <view class="info" wx:if="{{title}}">
-    <text class="title">{{title}}</text>
-    <text class="desc">{{description}}</text>
-  </view>
-
-  <view class="error-tip" wx:if="{{showError}}">
-    <text>视频加载失败，请检查网络或稍后重试</text>
-  </view>
+  <view wx:else class="info"><text class="title">{{title}}</text><text class="desc">{{description || '点击播放开始观看，可暂停后跟着制作。'}}</text></view>
 </view>

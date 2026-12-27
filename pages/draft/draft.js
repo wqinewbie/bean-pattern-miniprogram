@@ -1,12 +1,19 @@
 const request = require('../../utils/request');
-const { ensureProfileComplete } = require('../../utils/profile-guard');
+const storage = require('../../utils/storage');
+const login = require('../../utils/login-trigger');
+const navigation = require('../../utils/flow-navigation');
+const { wireId } = require('../../utils/save-protocol');
+const { canPaintMappedCell, paintSavedThumbnail } = require('../../utils/saved-thumbnail');
+const { compactDraftPreview } = require('../../utils/flow-library');
+const { dimensions } = require('../../utils/pattern-edit-guard');
+const session = () => storage.get(storage.KEYS.SESSION_ID, '');
 const { getSafeAreaLayout } = require('../../utils/safe-area');
 const { generateDraftName } = require('../../utils/name-helper');
 const { showCapacityFullIfNeeded, showRequestErrorToast } = require('../../utils/capacity-toast');
-const analytics = require('../../utils/analytics');
 
 Page({
   data: {
+    loggedIn: false, loadError: '', savingDraft: false,
     loading: false,
     loadingMore: false,
     hasMore: true,
@@ -24,7 +31,7 @@ Page({
     navHeight: 32,
     capsuleWidth: 87,
     searchFocused: false,
-    viewMode: 'thumb',
+    viewMode: 'thumb', thumbnailErrors: {},
     swipedOffsets: {},
     touchItemId: null,
     touchStartX: 0,
@@ -33,6 +40,7 @@ Page({
     isSwiping: false,
     swipeOffset: 0,
     showSaveModal: false,
+    boxCapacityWarning: '',
     selectedDraft: null,
     patternName: '',
   },
@@ -43,36 +51,53 @@ Page({
   _thumbnailRenderToken: 0,
 
   onLoad() {
+    this._draftEpoch = 0;
     this.calcNavTop();
   },
 
   onShow() {
-    this.calcNavTop();
-    this.loadDraftRule();
-    if (!this._dataLoaded || this._needsRefresh) {
-      this.loadDrafts(true);
+    this._visible = true;
+    const owner = session();
+    if (owner !== this._draftOwner) {
+      this._draftOwner = owner; ++this._draftEpoch;
+      this._dataLoaded = false; this._needsRefresh = false; this._draftMutating = null;
+      this._draftById = {}; this._draftRenderCache = {};
+      ++this._thumbnailRenderToken;
+      this.setData({ drafts: [], filteredDrafts: [], keyword: '', page: 1, loadingMore: false, thumbnailErrors: {},
+        selectedDraft: null, showSaveModal: false, savingDraft: false, patternName: '', boxCapacityWarning: '',
+        swipedOffsets: {}, draftRuleLoaded: false, draftRuleText: '', draftCurrent: 0, draftLimit: 0 });
     }
+    this.setData({ loggedIn: !!owner });
+    this.calcNavTop();
+    if (!owner) { this.setData({ loading: false, hasMore: false, loadError: '' }); return; }
+    this.loadDraftRule();
+    if (!this._dataLoaded || this._needsRefresh) this.loadDrafts(true);
   },
-
+  onHide() { this._visible = false; },
+  onUnload() { this._destroyed = true; ++this._draftEpoch; ++this._thumbnailRenderToken; },
+  _draftCurrent(owner = this._draftOwner) { return !this._destroyed && !!owner && owner === session() && owner === this._draftOwner; },
+  _syncExpiredDraft(owner) {
+    if (!this._destroyed && this._visible && owner === this._draftOwner && !session()) { this.onShow(); return true; }
+    return false;
+  },
+  _draftApi(owner) { return request.forOwner(owner, () => this._draftCurrent(owner)); },
+  onLogin() { login.showLogin(() => { if (this._visible && !this._destroyed) this.onShow(); }); },
+  onRetry() { return this.loadDrafts(true); },
+  onCreate() { navigation.open('/pages/draw/draw'); },
+  onClearSearch() { this.setData({ keyword: '' }); this.applyFilter(); },
+  onOpenMyPatterns() { navigation.open('/pages/my-patterns/my-patterns'); },
   loadDraftRule() {
-    return request.get('/privilege/check/draft-box')
-      .then((rule) => {
-        const current = Number(rule.current || 0);
-        const limit = Number(rule.limit || 0);
+    const owner = this._draftOwner;
+    if (!this._draftCurrent(owner)) return Promise.resolve();
+    return this._draftApi(owner).get('/privilege/check/draft-box')
+      .then(rule => {
+        if (!this._draftCurrent(owner)) return;
+        const current = Number(rule.current || 0), limit = Number(rule.limit || 0);
         if (!Number.isFinite(limit) || limit <= 0 || rule.current === undefined) {
-          this.setData({ draftRuleLoaded: false });
-          return;
+          this.setData({ draftRuleLoaded: false }); return;
         }
-        this.setData({
-          draftCurrent: current,
-          draftLimit: limit,
-          draftRuleText: `${current}/${limit}`,
-          draftRuleLoaded: true
-        });
-      })
-      .catch(() => {
-        this.setData({ draftRuleLoaded: false });
-      });
+        this.setData({ draftCurrent: current, draftLimit: limit, draftRuleText: `${current}/${limit}`, draftRuleLoaded: true });
+      }).catch(() => { if (this._syncExpiredDraft(owner)) return; if (this._draftCurrent(owner)) this.setData({ draftRuleLoaded: false }); });
   },
 
   calcNavTop() {
@@ -92,23 +117,31 @@ Page({
   },
 
   loadDrafts(reset = false) {
+    const owner = this._draftOwner;
+    if (!this._draftCurrent(owner)) return Promise.resolve();
+    if (!reset && (!this.data.hasMore || this.data.loading || this.data.loadingMore)) return Promise.resolve();
+    const epoch = ++this._draftEpoch;
+    const current = () => this._draftCurrent(owner) && epoch === this._draftEpoch;
     this._thumbnailRenderToken++;
+    this.setData({ loadError: '' });
     if (reset) {
       this.setData({
         page: 1,
         hasMore: true,
-        loading: !this._dataLoaded
+        loading: true
       });
     } else {
       if (!this.data.hasMore || this.data.loadingMore) return;
       this.setData({ loadingMore: true });
     }
 
-    return request.get('/draft/list', {
-      page: this.data.page,
+    const page = this.data.page;
+    return request.forOwner(owner, current).get('/draft/list', {
+      page,
       pageSize: this.data.pageSize
     })
       .then((res) => {
+        if (!current()) return;
         this._draftById = this._draftById || {};
         this._draftRenderCache = this._draftRenderCache || {};
         if (reset) {
@@ -124,13 +157,9 @@ Page({
 
         const newItems = (res.list || []).map((draft) => {
           const id = String(draft.id);
-          const previous = this._draftById[id];
-          const changed = !previous || String(previous.updatedAt || '') !== String(draft.updatedAt || '');
           this._draftById[id] = draft;
-          if (changed) delete this._draftRenderCache[id];
-
-          const hasCanvas = !!draft.mappedPixelData || (!!draft.gridData && !!draft.colorPalette);
-          return this._buildDraftListItem(draft, hasCanvas);
+          delete this._draftRenderCache[id];
+          return this._buildDraftListItem(draft, this._getDraftRenderData(id));
         });
 
         const drafts = reset ? newItems : [...this.data.drafts, ...newItems];
@@ -146,7 +175,8 @@ Page({
         this.setData({
           drafts,
           filteredDrafts,
-          page: this.data.page + 1,
+          thumbnailErrors: {},
+          page: page + 1,
           hasMore: res.hasMore || false,
           total: res.total || 0,
           draftCurrent: res.total || 0,
@@ -158,7 +188,8 @@ Page({
         });
       })
       .catch(() => {
-        this.setData({ loading: false, loadingMore: false });
+        if (this._syncExpiredDraft(owner)) return;
+        if (current()) this.setData({ loading: false, loadingMore: false, loadError: '草稿暂时未能加载，请检查网络后重试。' });
       });
   },
 
@@ -167,7 +198,8 @@ Page({
     this.loadDrafts(false);
   },
 
-  _buildDraftListItem(draft, hasCanvas) {
+  _buildDraftListItem(draft, renderData) {
+    const shape = renderData && renderData.shape;
     return {
       id: draft.id,
       sourceType: draft.sourceType,
@@ -180,13 +212,17 @@ Page({
       createdAt: draft.createdAt,
       updatedAt: draft.updatedAt,
       expiresAt: draft.expiresAt,
-      hasCanvas
+      hasCanvas: !!shape,
+      dimensions: shape ? shape.width + ' × ' + shape.height : ''
     };
   },
 
   _getDraftById(id) {
-    const key = String(id || '');
-    return (this._draftById && this._draftById[key]) || (this.data.drafts || []).find(d => String(d.id) === key) || null;
+    if (!this._draftCurrent()) return null;
+    const key = wireId(id);
+    if (!key) return null;
+    const item = (this._draftById && this._draftById[key]) || (this.data.drafts || []).find(d => String(d.id) === key);
+    return item && wireId(item.id) === key ? { ...item, id: key } : null;
   },
 
   _parseMaybeJSON(value, fallback) {
@@ -204,23 +240,22 @@ Page({
     const draft = this._getDraftById(key);
     if (!draft) return null;
 
-    const signature = [
-      draft.updatedAt || '',
-      draft.mappedPixelData ? draft.mappedPixelData.length : 0,
-      draft.gridData ? draft.gridData.length : 0,
-      draft.colorPalette ? draft.colorPalette.length : 0
-    ].join(':');
     const cached = this._draftRenderCache && this._draftRenderCache[key];
-    if (cached && cached.signature === signature) return cached.data;
+    if (cached) return cached;
 
-    const data = {
-      gridSize: draft.gridSize || 16,
-      mappedPixelData: this._parseMaybeJSON(draft.mappedPixelData, []),
-      gridData: this._parseMaybeJSON(draft.gridData, []),
-      colorPalette: this._parseMaybeJSON(draft.colorPalette, [])
-    };
+    let grid = this._parseMaybeJSON(draft.mappedPixelData, []);
+    let shape = dimensions(grid);
+    const mapped = !!shape && grid.every(row => row.every(canPaintMappedCell));
+    let palette = [];
+    if (!mapped) {
+      const compact = compactDraftPreview(draft);
+      grid = compact ? compact.gridData : [];
+      palette = compact ? compact.colorPalette : [];
+      shape = dimensions(grid);
+    }
+    const data = { grid, shape, mapped, palette };
     this._draftRenderCache = this._draftRenderCache || {};
-    this._draftRenderCache[key] = { signature, data };
+    this._draftRenderCache[key] = data;
     return data;
   },
 
@@ -228,7 +263,7 @@ Page({
   renderVisibleThumbnails() {
     const { drafts, viewMode } = this.data;
     const displayDrafts = this.data.filteredDrafts || drafts;
-    const needRenderDrafts = displayDrafts.filter(d => d.hasCanvas);
+    const needRenderDrafts = displayDrafts.filter(d => d.hasCanvas && !this.data.thumbnailErrors[d.id]);
     const renderToken = ++this._thumbnailRenderToken;
 
     if (needRenderDrafts.length === 0) return;
@@ -257,6 +292,7 @@ Page({
 
   // 渲染单个缩略图
   renderSingleThumbnail(draftId, viewMode) {
+    const owner = this._draftOwner, token = this._thumbnailRenderToken;
     const draft = this._getDraftRenderData(draftId);
     if (!draft) return;
     const canvasId = viewMode === 'thumb' ? ('draftCanvas' + draftId) : ('draftListCanvas' + draftId);
@@ -264,198 +300,120 @@ Page({
     query.select('#' + canvasId)
       .fields({ node: true, size: true })
       .exec((res) => {
-        if (!res[0] || !res[0].node) return;
-
-        const canvas = res[0].node;
-        const ctx = canvas.getContext('2d');
-        const dpr = Math.min(wx.getWindowInfo().pixelRatio || 2, 2); // 限制最大dpr为2，减少内存占用
-        const width = res[0].width;
-        const height = res[0].height;
-
-        canvas.width = width * dpr;
-        canvas.height = height * dpr;
-        ctx.scale(dpr, dpr);
-
-        const gridSize = draft.gridSize || 16;
-        const cellSize = Math.min(width, height) / gridSize;
-
-        // 建立颜色索引
-        const colorIndexMap = {};
-        draft.colorPalette.forEach((color, index) => {
-          colorIndexMap[color.index !== undefined ? color.index : index] = color;
-        });
-
-        // 绘制底色
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-
-        if (draft.mappedPixelData && draft.mappedPixelData.length) {
-          for (let y = 0; y < gridSize; y++) {
-            for (let x = 0; x < gridSize; x++) {
-              const cell = draft.mappedPixelData[y] && draft.mappedPixelData[y][x];
-              if (!cell || cell.isExternal) continue;
-              ctx.fillStyle = 'rgb(' + cell.r + ', ' + cell.g + ', ' + cell.b + ')';
-              ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
-            }
-          }
-          return;
-        }
-
-        // 绘制格子
-        for (let y = 0; y < gridSize; y++) {
-          for (let x = 0; x < gridSize; x++) {
-            const colorIndex = draft.gridData[y] ? draft.gridData[y][x] : 0;
-            const color = colorIndexMap[colorIndex];
-            if (color) {
-              ctx.fillStyle = `rgb(${color.r}, ${color.g}, ${color.b})`;
-              ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
-            }
-          }
-        }
+        if (!this._draftCurrent(owner) || token !== this._thumbnailRenderToken) return;
+        try {
+          if (paintSavedThumbnail(res && res[0], draft)) return;
+        } catch (_) { /* The platform canvas can become unavailable during layout. */ }
+        this.setData({ thumbnailErrors: { ...this.data.thumbnailErrors, [draftId]: true } });
       });
   },
 
   // 点击草稿查看详情
   onItemTap(e) {
+    if (Date.now() < (this._suppressTapUntil || 0)) return;
     const item = this._getDraftById(e.currentTarget.dataset.id);
     if (!item) return;
-    wx.navigateTo({
-      url: '/pages/preview/preview?draftId=' + item.id + '&sourceType=DRAFT'
-    });
+    navigation.open('/pages/draw/draw?draftId=' + encodeURIComponent(item.id));
   },
 
-  // 继续编辑
-  onContinueEdit(e) {
-    ensureProfileComplete().then((ok) => {
-      if (!ok) return;
-      const item = this._getDraftById(e.currentTarget.dataset.id);
-      if (!item) return;
-      this._needsRefresh = true;
-      wx.navigateTo({
-        url: '/pages/draw/draw?draftId=' + item.id +
-          '&source=draft' +
-          '&gridSize=' + item.gridSize +
-          '&brand=' + (item.brand || '')
-      });
-    });
-  },
-
-  // 保存到图纸箱
+  // Legacy action handlers remain owner-bound for historical entry points.
+  onContinueEdit(e) { this.onItemTap(e); },
   onSaveToBox(e) {
-    this.closeSwipe();
-    ensureProfileComplete().then((ok) => {
-      if (!ok) return;
-      const item = this._getDraftById(e.currentTarget.dataset.id);
-      if (!item) return;
-      this.setData({
-        showSaveModal: true,
-        selectedDraft: item,
-        patternName: item.name || ''
-      });
-    });
-  },
-
-  onCloseSaveModal() {
-    this.setData({ showSaveModal: false, selectedDraft: null, patternName: '' });
-  },
-
-  onNameInput(e) {
-    this.setData({ patternName: e.detail.value || '' });
-  },
-
-  onConfirmSaveToBox() {
-    const { selectedDraft, patternName } = this.data;
-    if (!selectedDraft) return;
-
-    const name = (patternName || '').trim() || generateDraftName();
-
-    request.post('/draft/to-box', {
-      draftId: selectedDraft.id,
-      name: name
-    })
-      .then((result) => {
-        if (result && result.alreadySaved) {
-          wx.showToast({ title: '该草稿已保存到图纸箱', icon: 'none' });
-        } else {
-          wx.showToast({ title: '已保存到图纸箱', icon: 'success' });
-          showCapacityFullIfNeeded(result, { type: 'box' });
-        }
-        this.setData({ showSaveModal: false, selectedDraft: null, patternName: '' });
-        this.loadDrafts(true);
-      })
-      .catch((err) => {
-        showRequestErrorToast(err, '保存失败');
-      });
-  },
-
-  onRename(e) {
+    if (this.data.savingDraft) return;
+    this._draftCapacityRead = null;
     const item = this._getDraftById(e.currentTarget.dataset.id);
     if (!item) return;
     this.closeSwipe();
-    wx.showModal({
-      title: '重命名',
-      editable: true,
-      placeholderText: '输入新名称',
-      content: item.name || '未命名草稿',
-      success: (res) => {
-        if (res.confirm && res.content) {
-          const newName = res.content.trim();
-          if (!newName || newName === item.name) return;
-          request.put('/draft/rename', { id: item.id, name: newName })
-            .then(() => {
-              const cached = this._getDraftById(item.id);
-              if (cached) cached.name = newName;
-              const drafts = this.data.drafts.map(d => {
-                if (String(d.id) === String(item.id)) {
-                  return { ...d, name: newName };
-                }
-                return d;
-              });
-              this.setData({ drafts }, () => {
-                this.applyFilter();
-              });
-              wx.showToast({ title: '已重命名', icon: 'success' });
-            })
-            .catch(() => wx.showToast({ title: '操作失败', icon: 'none' }));
-        }
+    const selectedDraft = { id: item.id, draftWriteToken: item.draftWriteToken || '' };
+    this.setData({ showSaveModal: true, selectedDraft, patternName: item.name || '', boxCapacityWarning: '' });
+  },
+  onCloseSaveModal() {
+    if (this.data.savingDraft) return;
+    this._draftCapacityRead = null;
+    this.setData({ showSaveModal: false, selectedDraft: null, patternName: '', boxCapacityWarning: '' });
+  },
+  onNameInput(e) { this.setData({ patternName: e.detail.value || '' }); },
+  async onConfirmSaveToBox() {
+    const owner = this._draftOwner, selectedDraft = this.data.selectedDraft;
+    if (!this._draftCurrent(owner) || !selectedDraft || this.data.savingDraft) return;
+    this._draftCapacityRead = null;
+    this.setData({ savingDraft: true, boxCapacityWarning: '' });
+    try {
+      const result = await require('../../utils/trusted-box-save').save(this._draftApi(owner), owner,
+        { type: 'DRAFT', id: String(selectedDraft.id), version: selectedDraft.draftWriteToken },
+        String(this.data.patternName || '').trim() || generateDraftName(), wx, () => this._draftCurrent(owner));
+      if (!this._draftCurrent(owner)) return;
+      if (result.protocolSnapshotMatches === false) throw new Error('原请求图纸已保存，当前草稿尚未保存；请重新选择操作。');
+      this.setData({ showSaveModal: false, selectedDraft: null, patternName: '', boxCapacityWarning: '' });
+      wx.showToast({ title: '已保存到我的图纸', icon: 'success' });
+      showCapacityFullIfNeeded(result, { type: 'box' });
+      this.loadDrafts(true);
+    } catch (err) {
+      if (this._syncExpiredDraft(owner) || !this._draftCurrent(owner)) return;
+      if (err && err.code === 'CAPACITY_FULL') this._showDraftBoxFull(owner, selectedDraft.id);
+      else showRequestErrorToast(err, '保存未完成，请重试');
+    }
+    finally { if (this._draftCurrent(owner)) this.setData({ savingDraft: false }); }
+  },
+  _showDraftBoxFull(owner, draftId) {
+    const read = this._draftCapacityRead = {};
+    const current = () => read === this._draftCapacityRead && this._draftCurrent(owner)
+      && this.data.showSaveModal && this.data.selectedDraft && this.data.selectedDraft.id === draftId;
+    if (!current()) return;
+    // The rejection is final even if this optional quota read fails or returns late.
+    this.setData({ boxCapacityWarning: '图纸箱已满。本次未保存，原草稿仍在。' });
+    this._draftApi(owner).get('/privilege/check/pattern-box').then(status => {
+      if (!current() || !status) return;
+      const { current: used, limit, canAdd } = status;
+      if (!Number.isSafeInteger(used) || used < 0 || !Number.isSafeInteger(limit) || limit < 1) return;
+      if (canAdd === false && used >= limit) {
+        this.setData({ boxCapacityWarning: `图纸箱已满（${used}/${limit}）。本次未保存，原草稿仍在。` });
+      } else if (canAdd === true && used < limit) {
+        this.setData({ boxCapacityWarning: '已有空位。原草稿仍在，请再次点击保存。' });
       }
+    }).catch(() => { if (this._draftCapacityRead === read) this._syncExpiredDraft(owner); });
+  },
+  onRename(e) {
+    const owner = this._draftOwner, item = this._getDraftById(e.currentTarget.dataset.id);
+    if (!item || this._draftDialog || this._draftMutating) return;
+    this._draftDialog = true; this.closeSwipe();
+    wx.showModal({ title: '修改草稿名称', editable: true, placeholderText: '输入新名称', content: item.name || '',
+      success: async result => {
+        if (!result.confirm || !this._draftCurrent(owner)) return;
+        const name = String(result.content || '').trim();
+        if (!name || name === item.name) return;
+        const mutation = this._draftMutating = {};
+        try {
+          await this._draftApi(owner).put('/draft/rename', { id: item.id, name });
+          if (this._draftCurrent(owner)) this.loadDrafts(true);
+        } catch (_) { if (this._syncExpiredDraft(owner)) return; if (this._draftCurrent(owner)) wx.showToast({ title: '改名未完成，请重试', icon: 'none' }); }
+        finally { if (this._draftMutating === mutation) this._draftMutating = null; }
+      }, complete: () => { this._draftDialog = false; }
     });
   },
-
-  // 删除草稿
   onDeleteDraft(e) {
-    const { id } = e.currentTarget.dataset;
-    this.closeSwipe();
-    wx.showModal({
-      title: '删除草稿',
-      content: '确认删除这个草稿？删除后无法恢复',
-      confirmColor: '#F44336',
-      success: (res) => {
-        if (res.confirm) {
-          request.delete('/draft/delete/' + id)
-            .then(() => {
-              wx.showToast({ title: '已删除', icon: 'success' });
-              analytics.track('pattern_delete_result', {
-                result: 'success',
-                container_type: 'draft',
-                pattern_id: id,
-                pattern_source: 'draft'
-              }, { immediate: true });
-              this.loadDraftRule();
-              this.loadDrafts(true);
-            })
-            .catch(() => {
-              wx.showToast({ title: '删除失败', icon: 'none' });
-            });
-        }
-      }
+    const owner = this._draftOwner, item = this._getDraftById(e.currentTarget.dataset.id);
+    if (!item || this._draftDialog || this._draftMutating) return;
+    this._draftDialog = true; this.closeSwipe();
+    wx.showModal({ title: '删除草稿', content: '确认删除这个草稿？删除后无法恢复。', confirmText: '删除',
+      success: async result => {
+        if (!result.confirm || !this._draftCurrent(owner)) return;
+        const mutation = this._draftMutating = {};
+        try {
+          await this._draftApi(owner).delete('/draft/delete/' + encodeURIComponent(item.id));
+          if (!this._draftCurrent(owner)) return;
+          wx.showToast({ title: '草稿已删除', icon: 'success' });
+          this.loadDraftRule(); this.loadDrafts(true);
+        } catch (_) { if (this._syncExpiredDraft(owner)) return; if (this._draftCurrent(owner)) wx.showToast({ title: '删除未完成，请重试', icon: 'none' }); }
+        finally { if (this._draftMutating === mutation) this._draftMutating = null; }
+      }, complete: () => { this._draftDialog = false; }
     });
   },
 
   onBack() {
     wx.navigateBack({
       fail: () => {
-        wx.switchTab({ url: '/pages/profile/profile' });
+        wx.switchTab({ url: '/pages/my-patterns/my-patterns' });
       }
     });
   },
@@ -479,7 +437,7 @@ Page({
   onToggleViewMode() {
     const nextMode = this.data.viewMode === 'thumb' ? 'list' : 'thumb';
     this.closeSwipe();
-    this.setData({ viewMode: nextMode }, () => {
+    this.setData({ viewMode: nextMode, thumbnailErrors: {} }, () => {
       // 切换视图模式后重新渲染
       setTimeout(() => this.renderVisibleThumbnails(), 100);
     });
@@ -509,6 +467,7 @@ Page({
   onTouchStart(e) {
     if (this.data.viewMode !== 'list') return;
     const id = e.currentTarget.dataset.id;
+    this._swipeStartX = e.touches[0].pageX;
     const x = e.touches[0].pageX;
     const offsets = { ...this.data.swipedOffsets };
     Object.keys(offsets).forEach(k => {
@@ -529,6 +488,7 @@ Page({
     if (this.data.viewMode !== 'list') return;
     if (!this.data.touchItemId) return;
     const x = e.touches[0].pageX;
+    if (Math.abs(x - this._swipeStartX) > 8) this._suppressTapUntil = Date.now() + 400;
     const lastX = this.data.touchLastX;
     const currentOffset = this._pendingSwipeOffset !== null ? this._pendingSwipeOffset : (this.data.swipeOffset || 0);
     const deltaX = lastX - x;

@@ -70,12 +70,27 @@ function setJSON(key, value) {
 
 /** 清除用户会话相关缓存（登出时调用） */
 function clearSession() {
+  // Do not erase drawings or pending requests: their identity-scoped keys remain
+  // available to that same account, and can never be adopted by a recreated one.
+  const identity = require('./account-identity');
+  identity.clear(); identity.clearMemoryCaches();
   remove(KEYS.SESSION_ID);
   remove(KEYS.NICK_NAME);
   remove(KEYS.AVATAR_URL);
   remove(KEYS.PHONE);
+  remove(KEYS.VIP_EXPIRE);
   remove(KEYS.MAGIC_COUNT);
+  remove(KEYS.MY_INVITE_CODE);
+  remove(KEYS.CHECKED_IN);
+  remove(KEYS.GIFTS);
   remove(KEYS.AVAILABLE_GIFT_COUNT);
+  // These are account-local display caches; logout never changes server entitlements.
+  try {
+    const app = typeof getApp === 'function' ? getApp() : null;
+    if (app && typeof app.clearProfilePrefetch === 'function') app.clearProfilePrefetch();
+  } catch (_) {
+    // The app may not be initialized while an expired session is being cleared.
+  }
 }
 
 module.exports = {

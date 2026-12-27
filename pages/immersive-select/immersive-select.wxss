@@ -354,3 +354,18 @@ page {
   font-weight: 800;
   color: #C9B99A;
 }
+
+
+.page { background:var(--bp-bg,#fff9ef); color:var(--bp-text,#3f3329); }
+.header-title { font-size:22px; line-height:1.4; }
+.header-subtitle { font-size:13px; line-height:1.6; color:var(--bp-muted,#756557); }
+.header-back { min-height:44px; font-size:14px; }
+.empty-state { padding:32px 20px; gap:16px; }
+.empty-title { font-size:20px; line-height:1.5; color:var(--bp-text,#3f3329); }
+.empty-subtitle,.loading-text { font-size:14px; line-height:1.65; color:var(--bp-muted,#756557); }
+.empty-btn { min-height:44px; box-sizing:border-box; font-size:15px; line-height:1.5; border-radius:12px; }
+.empty-btn--primary { background:var(--bp-accent,#9a481e); color:#fff; box-shadow:none; }
+.pattern-card { border-radius:16px; border-color:var(--bp-line,#e7dccd); box-shadow:none; }
+.pattern-name { font-size:15px; line-height:1.5; }
+.pattern-meta { font-size:12px; color:var(--bp-muted,#756557); }
+.footer-state { padding-bottom:calc(24px + env(safe-area-inset-bottom)); }

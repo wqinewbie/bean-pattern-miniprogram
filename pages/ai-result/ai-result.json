@@ -1,10 +1,11 @@
 {
-  "navigationBarTitleText": "AI典藏画廊",
-  "navigationBarBackgroundColor": "#050505",
-  "navigationBarTextStyle": "white",
-  "backgroundColor": "#050505",
+  "navigationBarTitleText": "我的拼豆图纸",
+  "navigationBarBackgroundColor": "#FFF9ED",
+  "navigationBarTextStyle": "black",
+  "backgroundColor": "#FFF9ED",
   "navigationStyle": "custom",
   "usingComponents": {
+    "bead-kit": "/components/bead-kit/index",
     "bead-canvas2d": "/components/bead-canvas2d/index"
   }
 }

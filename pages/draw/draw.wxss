@@ -6,6 +6,9 @@ page {
   background: #FFF9ED;
 }
 
+.draw-save-recovery { position: fixed; inset: 0; z-index: 900; background: rgba(50,35,20,.35); display: flex; align-items: center; justify-content: center; }
+.draw-save-recovery-card { width: 84%; max-height: 85vh; overflow-y: auto; padding: 32rpx; box-sizing: border-box; border-radius: 28rpx; background: #fff9ed; display: flex; flex-direction: column; gap: 20rpx; }
+
 .page {
   display: flex;
   flex-direction: column;
@@ -13,7 +16,7 @@ page {
   background: #FFF9ED;
 }
 
-/* ========== 顶部导航栏 - 精确 56px (112rpx) ========== */
+/* ========== 顶部导航与胶囊下方操作行 ========== */
 .top-bar {
   background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(20rpx);
@@ -30,6 +33,7 @@ page {
   align-items: center;
   justify-content: flex-start;
   gap: 16rpx;
+  box-sizing: border-box;
 }
 
 .top-bar-left {
@@ -123,9 +127,19 @@ page {
   flex-shrink: 0;
 }
 
+.draw-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 16rpx;
+  padding: 4rpx 32rpx 12rpx;
+}
+
 .action-btn {
-  padding: 0 22rpx;
-  height: 64rpx;
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10rpx 12rpx;
+  min-height: 64rpx;
   background: #FFFFFF;
   border: 2rpx solid #FFEBB5;
   border-radius: 32rpx;
@@ -156,7 +170,10 @@ page {
   font-size: 22rpx;
   font-weight: 700;
   color: #8C6B4B;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-all;
+  text-align: center;
+  line-height: 1.3;
 }
 
 .action-btn.primary .action-text {
@@ -472,6 +489,8 @@ page {
 /* ========== 画布区域 - 标准多层架构 ========== */
 .canvas-area {
   position: absolute;
+  /* Keep the accelerated canvas layers below the settings and palette panels. */
+  z-index: 0;
   left: 0;
   top: 0;
   right: 0;
@@ -481,7 +500,7 @@ page {
   justify-content: flex-start;
   background-image: radial-gradient(circle, rgba(140, 107, 75, 0.08) 2rpx, transparent 2rpx);
   background-size: 32rpx 32rpx;
-  overflow: visible;
+  overflow: hidden;
 }
 
 /* 背景图层 */
@@ -702,6 +721,21 @@ page {
   left: 0;
   z-index: 8;
   background: transparent;
+}
+
+.draw-canvas-status {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24rpx;
+  padding: 32rpx;
+  background: var(--bp-bg, #fff9ef);
+  color: var(--bp-text, #3f3329);
+  text-align: center;
 }
 
 .gesture-layer-full {
@@ -1975,4 +2009,44 @@ page {
   background: linear-gradient(135deg, #FFB74D 0%, #FF9800 100%);
   color: #FFFFFF;
   box-shadow: 0 4rpx 12rpx rgba(255, 152, 0, 0.3);
+}
+
+
+/* Tool geometry and canvas transforms are intentionally left unchanged. */
+.draw-page-title { font-size:20px; line-height:1.3; font-weight:700; color:var(--bp-text,#3f3329); }
+.draw-actions .action-btn { min-height:44px; border-radius:12px; }
+.draw-actions .action-text { font-size:14px; line-height:1.45; }
+.draw-actions .action-btn.primary { background:var(--bp-accent,#9a481e); color:#fff; box-shadow:none; }
+.draw-actions .primary .action-text { color:#fff; }
+.settings-text { font-size:17px; }
+.setting-label-text { font-size:13px; line-height:1.5; color:var(--bp-muted,#756557); }
+.settings-close,.custom-size-confirm-btn { min-height:44px; min-width:44px; }
+
+.draw-session-recovery { position:fixed; inset:0; z-index:900; background:var(--bp-bg,#fff9ef); display:flex; align-items:center; padding:24px; box-sizing:border-box; }
+.draw-session-card { width:100%; display:flex; flex-direction:column; gap:16px; max-height:85vh; overflow-y:auto; padding-bottom:env(safe-area-inset-bottom); }
+.draw-session-card button { width:100%; margin:0; }
+.draw-session-error { color:var(--bp-danger,#b23b31); font-size:14px; line-height:1.6; }
+
+/* Failed existing content never presents a new blank editor. */
+.draw-load-state { min-height:100vh; box-sizing:border-box; padding:calc(64px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; justify-content:center; gap:16px; background:var(--bp-bg,#fff9ef); color:var(--bp-text,#3f3329); }
+.draw-load-state button { width:100%; margin:0; min-height:44px; }
+/* Full identity remains in currentCode; palette tiles only truncate their display. */
+.color-item-compact { min-width:44px; min-height:44px; }
+.color-bead-compact { width:44px; height:44px; box-sizing:border-box; overflow:hidden; }
+.bead-code-compact { display:block; max-width:36px; box-sizing:border-box; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:12px; line-height:1.3; }
+.current-color-bead { width:60px; height:60px; box-sizing:border-box; padding:4px; }
+.bead-code-large { max-width:100%; font-size:14px; line-height:1.3; white-space:normal; word-break:break-all; text-align:center; }
+.current-color-label { font-size:12px; line-height:1.4; color:var(--bp-accent,#9a481e); }
+
+.colorbar-feedback {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.colorbar-feedback-copy {
+  display: block;
+  font-size: 12px;
+  line-height: 18px;
+  color: #6C4F2F;
+  padding-bottom: 4px;
 }

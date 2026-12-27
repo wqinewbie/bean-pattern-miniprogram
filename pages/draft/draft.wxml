@@ -1,12 +1,12 @@
 <view class="patterns-page">
-  <page-nav-bar title="草稿箱" bind:back="onBack">
+  <page-nav-bar title="画板草稿" bind:back="onBack">
     <view slot="right" class="header-badge">
       <image class="header-badge-icon" src="/assets/icons/lucide-file-text-orange.svg" mode="aspectFit"/>
       <text>{{draftRuleLoaded ? draftRuleText : drafts.length}}</text>
     </view>
   </page-nav-bar>
 
-  <scroll-view scroll-y class="patterns-scroll">
+  <scroll-view scroll-y class="patterns-scroll" bindscrolltolower="onReachBottom" lower-threshold="120">
     <view class="patterns-toolbar">
       <view class="search-box {{searchFocused ? 'search-box--focus' : ''}}">
         <image class="search-icon" src="/assets/icons/lucide-search-orange.svg" mode="aspectFit"/>
@@ -22,20 +22,30 @@
       <text class="loading-text">正在加载草稿箱...</text>
     </view>
 
+    <view wx:elif="{{!loggedIn}}" class="empty-state">
+      <text class="empty-text">登录后查看自己的画板草稿</text>
+      <button class="bp-primary" bindtap="onLogin">微信登录</button>
+    </view>
+    <view wx:elif="{{loadError && !drafts.length}}" class="empty-state">
+      <text class="empty-text">{{loadError}}</text>
+      <button class="bp-primary" bindtap="onRetry">重新加载</button>
+    </view>
     <view wx:elif="{{filteredDrafts.length===0}}" class="empty-state">
       <view class="empty-icon-wrap">
         <image class="empty-icon" src="/assets/icons/lucide-file-text-orange.svg" mode="aspectFit"/>
       </view>
-      <text class="empty-text">{{keyword ? '没有找到相关草稿' : '草稿箱空空如也'}}</text>
+      <text class="empty-text">{{keyword ? '没有找到相关草稿' : '还没有画板草稿'}}</text>
+      <button wx:if="{{keyword}}" class="bp-secondary" bindtap="onClearSearch">清空搜索</button>
+      <button wx:else class="bp-primary" bindtap="onCreate">打开空白画板</button>
     </view>
 
     <!-- 缩略图模式 -->
     <view wx:elif="{{viewMode === 'thumb'}}" class="patterns-grid">
       <view wx:for="{{filteredDrafts}}" wx:key="id" class="pattern-card">
         <view class="pattern-thumb" bindtap="onItemTap" data-id="{{item.id}}">
-          <image wx:if="{{item.sourceUrl}}" class="thumb-img" src="{{item.sourceUrl}}" mode="aspectFill" lazy-load="true" />
-          <canvas wx:elif="{{item.hasCanvas}}" id="draftCanvas{{item.id}}" class="thumb-canvas" type="2d"/>
-          <view wx:else class="thumb-ph">{{item.gridSize || 16}}x{{item.gridSize || 16}}</view>
+          <canvas wx:if="{{item.hasCanvas && !thumbnailErrors[item.id]}}" id="draftCanvas{{item.id}}" class="thumb-canvas" type="2d"/>
+          <image wx:elif="{{item.sourceUrl}}" class="thumb-img" src="{{item.sourceUrl}}" mode="aspectFit" lazy-load="true" />
+          <view wx:else class="thumb-ph">{{thumbnailErrors[item.id] ? '打开查看' : '暂无缩略图'}}</view>
         </view>
         <view class="pattern-body">
           <view class="pattern-name-row">
@@ -49,6 +59,8 @@
               </view>
             </view>
           </view>
+          <text wx:if="{{item.dimensions || item.sourceUrl}}" class="list-meta-text">{{item.dimensions}}{{item.sourceUrl && (!item.hasCanvas || thumbnailErrors[item.id]) ? (item.dimensions ? ' · 参考图片' : '参考图片') : ''}}</text>
+          <view class="draft-save-entry" catchtap="onSaveToBox" data-id="{{item.id}}">另存到图纸箱</view>
         </view>
       </view>
     </view>
@@ -73,18 +85,20 @@
               bindtouchend="onTouchEnd"
               data-id="{{item.id}}">
           <view class="list-item-main" bindtap="onItemTap" data-id="{{item.id}}">
-            <image wx:if="{{item.sourceUrl}}" class="list-thumb" src="{{item.sourceUrl}}" mode="aspectFill" lazy-load="true" />
-            <canvas wx:elif="{{item.hasCanvas}}" id="draftListCanvas{{item.id}}" class="list-thumb" type="2d"/>
-            <view wx:else class="list-thumb list-thumb--ph">{{item.gridSize || 16}}</view>
+            <canvas wx:if="{{item.hasCanvas && !thumbnailErrors[item.id]}}" id="draftListCanvas{{item.id}}" class="list-thumb" type="2d"/>
+            <image wx:elif="{{item.sourceUrl}}" class="list-thumb" src="{{item.sourceUrl}}" mode="aspectFit" lazy-load="true" />
+            <view wx:else class="list-thumb list-thumb--ph">{{thumbnailErrors[item.id] ? '打开查看' : '—'}}</view>
             <view class="list-info">
               <text class="list-name">{{item.name || '未命名草稿'}}</text>
-              <text class="list-meta-text">{{item.gridSize}}×{{item.gridSize}} · {{item.sourceType === 'DRAW' ? '画板' : '编辑'}} · {{item.updatedAt}}</text>
+              <text class="list-meta-text">{{item.dimensions ? item.dimensions + ' · ' : ''}}{{item.sourceUrl && (!item.hasCanvas || thumbnailErrors[item.id]) ? '参考图片 · ' : ''}}{{item.sourceType === 'DRAW' ? '画板' : '编辑'}} · {{item.updatedAt}}</text>
+              <view class="draft-save-entry" catchtap="onSaveToBox" data-id="{{item.id}}">另存到图纸箱</view>
             </view>
           </view>
         </view>
       </view>
     </view>
 
+    <button wx:if="{{loadError && drafts.length}}" class="bp-secondary" bindtap="onRetry">{{loadError}}</button>
     <!-- 加载更多提示 -->
     <view class="load-more" wx:if="{{!loading && filteredDrafts.length > 0}}">
       <view wx:if="{{loadingMore}}" class="loading-text">
@@ -98,16 +112,20 @@
     <view style="height: 48rpx;"></view>
   </scroll-view>
 
-  <!-- 保存到图纸箱弹窗 -->
+  <!-- 保存到我的图纸弹窗 -->
   <view wx:if="{{showSaveModal}}" class="modal-mask" bindtap="onCloseSaveModal"></view>
   <view class="save-modal {{showSaveModal?'save-modal--show':''}}">
     <view class="modal-handle"></view>
-    <text class="modal-title">保存到图纸箱</text>
+    <text class="modal-title">保存到我的图纸</text>
     <input class="modal-input" type="text" maxlength="20" value="{{patternName}}" bindinput="onNameInput" placeholder="给图纸起个名字" placeholder-class="modal-placeholder"/>
-    <view class="modal-hint">不填则自动命名为 "魔法草稿#日期时间"</view>
+    <view wx:if="{{boxCapacityWarning}}" class="draft-space-note">
+      <text>{{boxCapacityWarning}}</text>
+      <button id="draft-manage-box" class="draft-space-action" bindtap="onOpenMyPatterns">管理我的图纸</button>
+    </view>
+    <view wx:else class="modal-hint">不填则自动命名为 "魔法草稿#日期时间"</view>
     <view class="modal-actions">
       <view class="modal-btn modal-btn--cancel" bindtap="onCloseSaveModal">取消</view>
-      <view class="modal-btn modal-btn--confirm" bindtap="onConfirmSaveToBox">保存</view>
+      <view class="modal-btn modal-btn--confirm" bindtap="onConfirmSaveToBox">{{savingDraft ? '正在保存…' : '保存'}}</view>
     </view>
   </view>
   <login-modal id="login-modal" />

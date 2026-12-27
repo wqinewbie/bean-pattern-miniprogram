@@ -5,7 +5,7 @@
     <view class="hero-card warm-panel">
       <view class="hero-badge">好友同行计划</view>
       <text class="hero-title">邀请好友一起玩拼豆</text>
-      <text class="hero-desc">好友使用你的邀请码登录后，可参与邀请注册与邀请充值任务，一起解锁更多奖励。</text>
+      <text class="hero-desc">{{creditMode ? '分享邀请码，记录好友加入。支付暂未开放，邀请记录不会自动兑换为 AI 积分。' : '好友使用你的邀请码登录后，可参与邀请注册与邀请充值任务，一起解锁更多奖励。'}}</text>
     </view>
 
     <view class="section-card code-card">
@@ -19,12 +19,15 @@
 
       <view class="invite-code-box">
         <text class="invite-code-label">我的邀请码</text>
-        <text class="invite-code-value">{{inviteCode || '加载中...'}}</text>
+        <text class="invite-code-value">{{inviteCode || (inviteLoading ? '加载中...' : '—')}}</text>
+        <text wx:if="{{inviteError}}" class="section-subtitle">{{inviteError}}</text>
       </view>
 
+      <button wx:if="{{inviteError}}" class="outline-btn full-btn" bindtap="onRetryInviteCode" disabled="{{inviteLoading}}">重新读取</button>
+
       <view class="btn-row">
-        <button class="ghost-btn" bindtap="onCopyCode">复制邀请码</button>
-        <button class="primary-btn" bindtap="onShareInvite">立即邀请</button>
+        <button class="ghost-btn" bindtap="onCopyCode" disabled="{{!inviteCode || inviteLoading}}">复制邀请码</button>
+        <button class="primary-btn" bindtap="onShareInvite" disabled="{{!inviteCode || inviteLoading}}">分享邀请码</button>
       </view>
 
       <button class="outline-btn full-btn" bindtap="onOpenRecords">查看邀请记录</button>
@@ -44,14 +47,14 @@
         <input class="input" maxlength="12" placeholder="请输入好友邀请码" value="{{inputCode}}" bindinput="onInputCode" />
       </view>
 
-      <button class="ghost-btn full-btn" bindtap="onSaveInputCode">立即绑定邀请码</button>
+      <button class="ghost-btn full-btn" bindtap="onSaveInputCode" loading="{{binding}}" disabled="{{binding || !inputCode}}">立即绑定邀请码</button>
     </view>
 
     <view class="section-card stats-card">
       <view class="section-head section-head--compact">
         <view>
           <text class="section-title">邀请进度</text>
-          <text class="section-subtitle">邀请好友注册与首充均可获得奖励</text>
+          <text class="section-subtitle">{{creditMode ? '保留已有邀请记录，奖励以任务中心可领取内容为准' : '邀请好友注册与首充均可获得奖励'}}</text>
         </view>
         <view class="section-icon section-icon--orange">📌</view>
       </view>
@@ -64,11 +67,11 @@
         <view class="stat-divider"></view>
         <view class="stat-item">
           <text class="stat-value">{{paidCount}}</text>
-          <text class="stat-label">已邀请首充</text>
+          <text class="stat-label">{{creditMode ? '历史首充记录' : '已邀请首充'}}</text>
         </view>
       </view>
 
-      <view wx:if="{{nextReward}}" class="reward-tip">
+      <view wx:if="{{nextReward && !creditMode}}" class="reward-tip">
         <text class="reward-tip-text">{{nextReward.description}}</text>
         <text wx:if="{{nextReward.rewardText}}" class="reward-tip-highlight">{{nextReward.rewardText}}</text>
       </view>

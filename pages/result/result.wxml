@@ -1,12 +1,18 @@
-<view class="container">
+<view wx:if="{{patternAccountInvalid}}" style="padding:80rpx"><text>登录状态已变化，请从自己的记录重新打开图纸。</text><button bindtap="onBack">返回</button></view>
+<view wx:else class="container">
 
   <!-- 顶部导航 -->
-  <page-nav-bar title="图纸预览" subtitle="{{brandName}} · {{currentSize}}×{{currentSize}}" nav-top="{{navTop}}" bind:back="onBack"/>
+  <page-nav-bar title="图纸预览" subtitle="{{stableConversionError ? '转换未完成' : brandName + ' · ' + (gridData.length ? gridData[0].length : currentSize) + '×' + (gridData.length || currentSize)}}" nav-top="{{navTop}}" bind:back="onBack"/>
 
   <scroll-view scroll-y class="scroll-body">
+    <view wx:if="{{stableConversionError}}" class="result-conversion-notice">
+      <text>{{stableConversionError}}</text>
+      <button class="result-conversion-back" bindtap="onBack">返回调整</button>
+    </view>
+    <view wx:if="{{stableSavePending || stableSaveError}}" class="result-conversion-notice"><text>{{stableSaveError || '正在保存原图和历史…'}}</text><button wx:if="{{stableSaveError}}" bindtap="onRetryStableSave" disabled="{{stableSavePending}}">重试保存（不重新转换）</button></view>
 
     <!-- 图纸大图预览区 -->
-    <view class="preview-card">
+    <view wx:if="{{!stableConversionError}}" class="preview-card">
       <view class="preview-wrap">
         <view wx:if="{{!isHydrated}}" class="preview-placeholder">
           <view class="preview-placeholder-dot"></view>
@@ -22,10 +28,16 @@
             </view>
           </block>
 
+          <view wx:elif="{{rasterState[activeTab]}}" class="image-placeholder">
+            <text class="ph-text">{{rasterState[activeTab] === 'retrying' ? '正在重新显示图纸…' : (activeTab === 'result' ? '效果图未能显示' : '色号图未能显示')}}</text>
+            <button wx:if="{{hasPatternData || (activeTab === 'result' && hasRgbData)}}" class="result-conversion-back" data-kind="{{activeTab}}" data-document="{{resultRasterDocument}}" data-version="{{rasterVersions[activeTab]}}" bindtap="onRetryResultRaster" disabled="{{rasterState[activeTab] === 'retrying'}}">重新显示</button>
+            <text wx:else class="ph-text">当前记录缺少重绘材料，请返回重新打开。</text>
+          </view>
+
           <!-- 效果图 TAB -->
           <block wx:elif="{{activeTab === 'result'}}">
-            <image wx:if="{{renderedResultUrl !== ''}}" class="preview-img" src="{{renderedResultUrl}}" mode="aspectFit" bindtap="onPreviewImage"/>
-            <bead-canvas2d wx:elif="{{rgbData.length > 0}}" id="resultCanvas2dComp" canvasId="resultCanvas2d" width="1024" height="1024" class="result-canvas {{resultRendered ? '' : 'canvas-rendering'}}" bind:ready="onCanvas2dReady" bind:error="onCanvas2dError" />
+            <image wx:if="{{renderedResultUrl !== ''}}" class="preview-img bead-effect-image" src="{{renderedResultUrl}}" mode="aspectFit" bindtap="onPreviewImage" data-kind="result" data-src="{{renderedResultUrl}}" data-document="{{resultRasterDocument}}" data-version="{{rasterVersions.result}}" binderror="onResultRasterError"/>
+            <bead-canvas2d wx:elif="{{rgbData.length > 0}}" id="resultCanvas2dComp" data-kind="result" data-document="{{resultRasterDocument}}" data-version="{{rasterVersions.result}}" canvasId="resultCanvas2d" width="1024" height="1024" class="result-canvas {{resultRendered ? '' : 'canvas-rendering'}}" bind:ready="onCanvas2dReady" bind:error="onCanvas2dError" />
             <view wx:else class="image-placeholder">
               <text class="ph-icon">🖼️</text>
               <text class="ph-text">暂无效果图数据</text>
@@ -34,7 +46,7 @@
 
           <!-- 色号图 TAB -->
           <block wx:else>
-            <image wx:if="{{renderedPatternUrl !== ''}}" class="preview-img preview-img--pattern" src="{{renderedPatternUrl}}" mode="aspectFit" bindtap="onPreviewImage"/>
+            <image wx:if="{{renderedPatternUrl !== ''}}" class="preview-img preview-img--pattern" src="{{renderedPatternUrl}}" mode="aspectFit" bindtap="onPreviewImage" data-kind="pattern" data-src="{{renderedPatternUrl}}" data-document="{{resultRasterDocument}}" data-version="{{rasterVersions.pattern}}" binderror="onResultRasterError"/>
             <view wx:else class="image-placeholder">
               <text class="ph-icon">🖼️</text>
               <text class="ph-text">{{hasPatternData ? '正在生成色号图...' : '暂无色号图数据'}}</text>
@@ -61,40 +73,21 @@
       </view>
 
       <!-- 两个中部操作按钮（对齐 Figma Preview） -->
-      <view class="action-stack" wx:if="{{hasPatternData}}">
-        <view class="action-btn action-btn--edit" bindtap="handleToggleEditMode">
-                    <text>进入图纸编辑模式</text>
-        </view>
-
-        <view class="action-btn action-btn--immersive {{!isSaved?'action-btn--disabled':''}}" bindtap="onEnterFocusMode">
-                    <text>进入沉浸拼豆模式</text>
-        </view>
+      <text class="flow-summary">{{gridData.length ? gridData[0].length : currentSize}} × {{gridData.length || currentSize}} 格 · {{colorPalette.length}} 色 · {{totalBeads}} 颗</text>
+      <text wx:if="{{isExperiencePattern}}" class="flow-notice">AI 生成体验版 · 结果仅供参考，可能与原图存在差异。</text>
+      <view class="flow-small-actions" wx:if="{{hasPatternData}}">
+        <text bindtap="handleToggleEditMode">编辑图纸</text>
+        <text wx:if="{{boxId}}" bindtap="onRenameFlowPattern">重命名</text>
       </view>
+      <view wx:if="{{boxId && hasPatternData}}" class="flow-saved-location" bindtap="onManageFlowPatterns">✓ 已保存到我的图纸 · 点击查看</view>
+      <text wx:if="{{flowSaveError}}" class="flow-error">{{flowSaveError}}</text>
+      <view wx:if="{{flowSaveError}}" class="flow-small-actions"><text bindtap="onEnterFocusMode">重试保存并开始</text><text bindtap="onManageFlowPatterns">管理我的图纸</text></view>
     </view>
 
 
     <!-- 色号清单 -->
     <view wx:if="{{colorPalette.length>0}}" class="stats-card">
-      <view class="stats-header">
-        <view class="stats-title-row">
-          <view class="stats-bar"></view>
-          <text class="stats-title">所需色号清单</text>
-        </view>
-        <text class="stats-count">共 {{colorPalette.length}} 色 / {{totalBeads}} 颗</text>
-      </view>
-      <view class="stats-grid">
-        <view wx:for="{{colorPalette}}" wx:key="id" class="stat-item" bindtap="onColorTap"
-          data-name="{{item.name}}" data-id="{{item.id}}" data-count="{{item.count}}">
-          <view class="stat-left">
-            <text class="stat-idx">{{index+1}}.</text>
-            <view class="stat-dot" style="background:rgb({{item.r}},{{item.g}},{{item.b}})"></view>
-            <view class="stat-info">
-              <text class="stat-id">{{item.id}}</text>
-            </view>
-          </view>
-          <text class="stat-count">x{{item.count}}</text>
-        </view>
-      </view>
+      <bead-kit id="material-kit" colors="{{colorPalette}}" total="{{totalBeads}}" brand="{{brandName}}" />
     </view>
 
     <view style="height:260rpx"></view>
@@ -102,21 +95,9 @@
 
   <!-- 底部固定操作（对齐 Figma Preview） -->
   <view class="bottom-actions" wx:if="{{hasPatternData}}">
-    <view class="bottom-actions-inner">
-      <view class="bottom-btn-slot bottom-btn-slot--album {{isSaved ? 'bottom-btn-slot--album-expanded' : ''}}">
-        <view class="bottom-btn bottom-btn--album {{savingToAlbum ? 'bottom-btn--loading' : ''}}" bindtap="onSaveImage" hover-class="none" hover-stop-propagation="{{false}}">
-          <text wx:if="{{!savingToAlbum}}">保存至相册</text>
-          <view wx:else class="btn-loading">
-            <view class="btn-spinner"></view>
-            <text class="btn-loading-text">处理中...</text>
-          </view>
-        </view>
-      </view>
-      <view class="bottom-btn-slot bottom-btn-slot--box {{isSaved ? 'bottom-btn-slot--box-hidden' : ''}}">
-        <view class="bottom-btn bottom-btn--box" bindtap="onSaveToMyPatterns">
-          <text>保存至图纸箱</text>
-        </view>
-      </view>
+    <view class="flow-fixed-actions">
+      <button class="flow-secondary-button" bindtap="onOpenSaveImages">保存到相册</button>
+      <button class="flow-main-button" bindtap="onPrimaryPatternAction" loading="{{savingToBox}}" disabled="{{savingToBox || stableSavePending}}">{{savingToBox ? '正在保存' : (boxId ? '开始拼豆' : '保存到我的图纸')}}</button>
     </view>
   </view>
 
@@ -138,17 +119,7 @@
   <!-- 原图镜像预览专用 Canvas（隐藏） - Canvas 2D -->
   <canvas type="2d" id="mirrorPreviewCanvas" style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;" />
 
-  <!-- 命名弹框 -->
-  <view wx:if="{{showNameModal}}" class="name-mask" bindtap="onCloseNameModal"></view>
-  <view class="name-modal {{showNameModal?'name-modal--show':''}}" catchtap="noop">
-    <view class="name-title">给图纸起个名字</view>
-    <input class="name-input" type="text" maxlength="20" value="{{patternNameInput}}" bindinput="onNameInput" placeholder="例如：柴犬像素摆件" placeholder-class="name-placeholder"/>
-    <view class="name-hint">不填则自动命名为 魔法图纸#任务号</view>
-    <view class="name-actions">
-      <view class="name-btn name-btn--ghost" bindtap="onCloseNameModal">取消</view>
-      <view class="name-btn name-btn--main" bindtap="onConfirmSavePattern">保存</view>
-    </view>
-  </view>
+  <include src="flow-panels.wxml" />
 
   <!-- 隐藏的生成流程 Canvas - Canvas 2D -->
   <canvas type="2d" id="beadMirrorCanvas" style="width:640px;height:640px;position:fixed;left:-9999px;top:-9999px;"></canvas>
@@ -176,10 +147,10 @@
           <view class="generating-spinner"></view>
         </view>
       </view>
-      <text class="generating-title">仍在生成中</text>
-      <text class="generating-sub">图片较为复杂，可稍后在「我的图纸」查看</text>
+      <text class="generating-title">仍在处理中</text>
+      <text class="generating-sub">可以继续等待。离开会中断当前操作，未保存的图纸不会出现在图纸箱。</text>
       <view class="generating-btn-row">
-        <view class="generating-btn-outline" bindtap="onGoMyPatterns">去我的图纸</view>
+        <view class="generating-btn-outline" bindtap="onGoMyPatterns">停止并离开</view>
         <view class="generating-btn-primary" bindtap="onKeepWaiting">继续等待</view>
       </view>
     </view>

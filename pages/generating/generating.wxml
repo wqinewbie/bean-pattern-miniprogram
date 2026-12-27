@@ -1,4 +1,5 @@
-<view class="container">
+<include src="temp-beta.wxml" />
+<view wx:if="{{!tempAiBeta}}" class="container">
 
   <!-- 背景装饰 -->
   <view class="bg-decoration bg-glow-1"></view>

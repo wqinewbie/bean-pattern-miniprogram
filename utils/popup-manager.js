@@ -1,5 +1,12 @@
 const request = require('./request');
 const storage = require('./storage');
+const config = require('./config');
+
+// The legacy popup contract has no trusted promotion type. Suppress its whole
+// dynamic channel in the payment-disabled Beta; standalone help pages remain.
+function betaPopupsBlocked() {
+  return config.TEMP_EXTERNAL_API_BETA === true && config.PAYMENT_ENABLED !== true;
+}
 
 let currentPopup = null;
 let popupComponent = null;
@@ -27,14 +34,17 @@ function getLegacyPopupVersionKey(popup) {
 
 function setPopupComponent(comp) {
   popupComponent = comp;
+  if (betaPopupsBlocked()) closePopup();
 }
 
 async function checkAndShowPopup() {
+  if (betaPopupsBlocked()) { closePopup(); return; }
   const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
   if (!sessionId) return;
 
   try {
     const popups = await request.get('/popup/active');
+    if (betaPopupsBlocked()) { closePopup(); return; }
     if (!popups || !Array.isArray(popups) || popups.length === 0) return;
 
     const hidden = storage.getJSON(storage.KEYS.POPUP_HIDDEN, {});
@@ -68,7 +78,7 @@ async function checkAndShowPopup() {
 }
 
 function getCurrentPopup() {
-  return currentPopup;
+  return betaPopupsBlocked() ? null : currentPopup;
 }
 
 function closePopup() {

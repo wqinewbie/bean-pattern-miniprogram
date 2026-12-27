@@ -338,3 +338,5 @@
 .submit-btn::after {
   border: none;
 }
+
+.section-title { font-size: 18px; } .top-desc, .tips-text, .section-subtitle { font-size: 14px; line-height: 1.7; color: #756557; } .submit-btn { min-height: 44px; font-size: 16px; } .textarea { font-size: 15px; }

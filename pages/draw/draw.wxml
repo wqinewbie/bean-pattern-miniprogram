@@ -1,30 +1,63 @@
 <wxs module="gesture" src="./draw-gesture.wxs" />
 
-<view class="page">
+<view wx:if="{{patternAccountInvalid || editBlocked}}" class="draw-load-state">
+  <text class="bp-title">{{patternAccountInvalid ? '登录状态已变化' : loading ? '正在打开草稿' : '画板内容未打开'}}</text>
+  <text class="bp-body">{{patternAccountInvalid ? '请从自己的作品重新打开画板。' : loading ? '读取完成后就可以继续编辑。' : drawLoadError || '图纸数据不完整，请返回后重新打开。'}}</text>
+  <button wx:if="{{!patternAccountInvalid && drawLoadCanRetry}}" class="bp-primary" bindtap="onRetryDraftLoad" loading="{{loading}}" disabled="{{loading}}">重试打开草稿</button>
+  <button class="bp-secondary" bindtap="onBack">返回</button>
+</view>
+<view wx:else class="page">
+  <view wx:if="{{showBoxSaveRecovery}}" class="draw-save-recovery">
+    <view class="draw-save-recovery-card">
+      <text class="bp-title">当前作品仍在画板</text>
+      <text class="bp-body">{{boxSaveMessage}}</text>
+      <text class="bp-body">{{boxRecoverySaved ? '已备份到本机。再次打开空白画板时，请选择“恢复”。' : '本机备份未成功，请先保存草稿或预览导出，暂时不要退出。'}}</text>
+      <button wx:if="{{hasProtocolPending}}" id="draw-retry-save" class="bp-primary" bindtap="onRetryProtocolSave">核对并重试原保存</button>
+      <button wx:if="{{canSaveBoxCopy}}" id="draw-recovery-copy" class="bp-primary" bindtap="onBoxRecoveryCopy">另存新图纸</button>
+      <button id="draw-capacity-draft" class="bp-primary" bindtap="onBoxRecoveryDraft">保存草稿</button>
+      <button id="draw-capacity-export" class="bp-secondary" bindtap="onBoxRecoveryExport">预览并导出</button>
+      <button id="draw-capacity-manage" class="bp-secondary" bindtap="onManageDrawings">查看我的图纸与草稿</button>
+      <button id="draw-capacity-keep" class="bp-secondary" bindtap="onKeepDrawing">继续编辑</button>
+    </view>
+  </view>
+  <view wx:if="{{drawSessionExpired}}" class="draw-session-recovery">
+    <view class="draw-session-card">
+      <text class="bp-title">登录已过期</text>
+      <text class="bp-body">{{drawRecoverySaved ? '当前编辑已暂存到本机。重新登录同一账号后打开画板，在“发现未完成作品”中选择“恢复”，再继续保存。' : '当前编辑仍保留在此页，但尚未成功暂存。请先重试暂存，暂时不要关闭画板。'}}</text>
+      <text wx:if="{{drawSessionRecoveryError}}" class="draw-session-error">{{drawSessionRecoveryError}}</text>
+      <button wx:if="{{drawRecoverySaved}}" class="bp-primary" bindtap="resumeExpiredDrawing">重新登录并恢复</button>
+      <button wx:else class="bp-primary" bindtap="retryExpiredDrawingRecovery">重试本地暂存</button>
+      <button class="bp-secondary" bindtap="onBack">返回</button>
+    </view>
+  </view>
   <view class="top-bar" style="padding-top: {{statusBarHeight}}px;">
-    <view class="top-bar-inner" style="height: {{navBarHeight}}px;">
+    <view class="top-bar-inner" style="height: {{navBarHeight}}px; padding-right: {{navRightInset}}px;">
       <view class="top-bar-left">
         <view class="back-btn" bindtap="onBack">
           <image class="back-icon" src="/assets/icons/lucide-arrow-left-brown.svg" mode="aspectFit"/>
         </view>
-        <view class="action-btn" bindtap="onExport">
-          <text class="action-text">预览</text>
-        </view>
-        <view class="action-btn" bindtap="onSaveToBox">
-          <text class="action-text">保存到图纸箱</text>
-        </view>
-        <view class="action-btn primary" bindtap="onSave">
-          <text class="action-text">保存到草稿箱</text>
-        </view>
+        <text class="draw-page-title">画板</text>
       </view>
       <view class="top-bar-right">
         <view wx:if="{{backgroundImage && activeLayer == 'canvas'}}" class="layer-badge canvas-layer">画布</view>
         <view wx:elif="{{backgroundImage}}" class="layer-badge background-layer">背景图</view>
       </view>
     </view>
+    <view class="draw-actions">
+      <view id="draw-export" class="action-btn" bindtap="onExport">
+        <text class="action-text">预览</text>
+      </view>
+      <view id="draw-save-box" class="action-btn" bindtap="onSaveToBox">
+        <text class="action-text">{{editingSourceBoxId && !editingBoxId && (sourceRecordType === 'AI' || sourceRecordType === 'EDIT') ? '预览后入箱' : '保存到我的图纸'}}</text>
+      </view>
+      <view id="draw-save-draft" class="action-btn primary" bindtap="onSave">
+        <text class="action-text">保存草稿</text>
+      </view>
+    </view>
   </view>
 
   <view class="main-area">
+    <view wx:if="{{isEditRevision}}" style="position:absolute;top:0;left:10%;right:10%;z-index:2;font-size:22rpx;color:#6d4c41;text-align:center;pointer-events:none;">手工编辑修订 · 另存新作品 · 原转换记录保留</view>
     <view class="left-toolbar-container {{showSettings ? 'settings-open' : ''}} {{settingsClosing ? 'settings-closing' : ''}}" style="--colorbar-height: {{colorbarHeight}}rpx;">
       <view wx:if="{{showSettings || settingsClosing}}" class="settings-panel {{settingsClosing ? 'closing' : ''}}" catchtap="stopPropagation">
         <view class="settings-header">
@@ -43,7 +76,7 @@
               id="drawSizeSelect"
               custom-class="draw-dropdown"
               value="{{gridSize}}"
-              title="{{isPresetSize ? gridSize + 'x' + gridSize : customSize + 'x' + customSize}}"
+              title="{{gridSize + 'x' + (gridRows || gridSize)}}"
               options="{{presetSizes}}"
               bind:change="onSelectPresetSize"
               bind:open="onDrawSizeSelectOpen"
@@ -57,7 +90,7 @@
                 class="setting-custom-input {{!isPresetSize && customSize!=''?'active':''}}"
                 type="number"
                 value="{{customSize}}"
-                placeholder="16~200"
+                placeholder="24~200"
                 bindinput="onCustomSizeInput"
                 bindconfirm="onCustomSizeConfirm"
               />
@@ -191,6 +224,7 @@
 
     <view
       class="canvas-area"
+      style="left: 96rpx; bottom: {{colorbarHeight}}rpx; visibility: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'hidden' : 'visible'}}; pointer-events: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'auto'}};"
       bindtap="onCanvasAreaTap"
       data-tool="{{tool}}"
     >
@@ -221,7 +255,7 @@
             height="{{canvasAreaHeight || boardCanvasHeight}}"
             auto-init="{{true}}"
             class="board-canvas-layer board-canvas-pixel"
-            style="position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; background: {{backgroundImage ? 'transparent' : '#FFFFFF'}}; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
+            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; background: {{backgroundImage ? 'transparent' : '#FFFFFF'}}; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
             bind:ready="onCanvasReady"
             bind:error="onCanvasError"
           />
@@ -232,7 +266,7 @@
             height="{{canvasAreaHeight || boardCanvasHeight}}"
             auto-init="{{true}}"
             class="board-canvas-layer board-canvas-text"
-            style="position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
+            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
             bind:ready="onCanvasReady"
             bind:error="onCanvasError"
           />
@@ -243,14 +277,18 @@
             height="{{canvasAreaHeight || boardCanvasHeight}}"
             auto-init="{{true}}"
             class="board-canvas-layer board-canvas-grid"
-            style="position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px; opacity: {{isPinching ? 0 : 1}};"
+            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px; opacity: {{isPinching ? 0 : 1}};"
             bind:ready="onCanvasReady"
             bind:error="onCanvasError"
           />
         </view>
       </view>
 
-      <view
+      <view wx:if="{{!canvasReady}}" class="draw-canvas-status">
+        <text>{{drawCanvasError ? '画板未能显示，画稿仍保留。' : '正在准备画板…'}}</text>
+        <button wx:if="{{drawCanvasError}}" class="bp-primary" catchtap="onRetryDrawCanvas" loading="{{drawCanvasRetrying}}" disabled="{{drawCanvasRetrying}}">重试显示画板</button>
+      </view>
+      <view wx:else
         class="gesture-layer gesture-layer-full"
         catchtap="onCanvasAreaTap"
         catchtouchstart="{{gesture.touchstart}}"
@@ -296,6 +334,11 @@
         <text class="section-title">已使用颜色</text>
         <text class="section-count">{{usedColors.length}}种</text>
       </view>
+      <scroll-view wx:if="{{hasUnmatchedColors || localRecoveryError || localRecoveryNotice}}" class="colorbar-feedback" scroll-y="true" catchtouchstart="stopPropagation" catchtouchmove="stopPropagation" catchtouchend="stopPropagation" catchtouchcancel="stopPropagation" style="height: {{colorbarFeedbackHeightPx}}px;">
+        <text wx:if="{{hasUnmatchedColors}}" class="colorbar-feedback-copy">含未匹配颜色，HEX 为 RGB 标识，请确认实体豆色后制作。</text>
+        <text wx:if="{{localRecoveryError}}" class="colorbar-feedback-copy">{{localRecoveryError}}</text>
+        <text wx:if="{{localRecoveryNotice}}" class="colorbar-feedback-copy">{{localRecoveryNotice}}</text>
+      </scroll-view>
       <scroll-view class="used-colors-scroll" scroll-x>
         <view class="used-colors-list">
           <view
@@ -337,6 +380,7 @@
             class="colors-grid-compact"
             bindtouchmove="onColorDragMove"
             bindtouchend="onColorDragEnd"
+            bindtouchcancel="onColorDragEnd"
           >
             <view
               wx:for="{{colorsWithCode}}"
@@ -357,11 +401,14 @@
       <scroll-view
         wx:else
         class="colors-scroll-expanded"
-        scroll-y
+        scroll-y="{{!disableColorScroll}}"
         bindscroll="onExpandedColorsScroll"
       >
         <view class="colors-grid-expanded" style="height: {{virtualColorsTotalHeight}}rpx; position: relative;">
-          <view class="colors-grid-expanded-inner" style="position: absolute; left: 0; right: 0; top: {{virtualColorsOffsetTop}}rpx;">
+          <view class="colors-grid-expanded-inner" style="position: absolute; left: 0; right: 0; top: {{virtualColorsOffsetTop}}rpx;"
+            bindtouchmove="onColorDragMove"
+            bindtouchend="onColorDragEnd"
+            bindtouchcancel="onColorDragEnd">
             <view
               wx:for="{{virtualColorsWithCode}}"
               wx:key="hex"
@@ -516,7 +563,7 @@
       </view>
     </view>
   </view>
-  <login-modal id="login-modal" />
+  <login-modal id="login-modal" bind:visibilitychange="onDrawLoginVisibilityChange" bind:close="dismissDrawLogin" />
 </view>
 
 <canvas type="2d" id="tempCanvas2d" style="position: fixed; left: -9999px; top: -9999px; width: 1px; height: 1px;"></canvas>

@@ -5,7 +5,7 @@
     <view class="hero-card warm-panel">
       <view class="hero-badge">邀请成果看板</view>
       <text class="hero-title">邀请记录</text>
-      <text class="hero-desc">查看你已邀请的好友与首充进度，任务完成情况会在这里持续更新。</text>
+      <text class="hero-desc">{{creditMode ? '查看已有好友邀请与历史记录。支付暂未开放，邀请记录不会自动兑换为 AI 积分。' : '查看你已邀请的好友与首充进度，任务完成情况会在这里持续更新。'}}</text>
       <view class="hero-code-box">
         <text class="hero-code-label">当前邀请码</text>
         <text class="hero-code-value">{{inviteCode || '暂无邀请码'}}</text>
@@ -16,7 +16,7 @@
       <view class="section-head section-head--compact">
         <view>
           <text class="section-title">邀请概览</text>
-          <text class="section-subtitle">注册与首充数据会随着好友完成操作自动累计</text>
+          <text class="section-subtitle">{{creditMode ? '注册与历史首充分别记录' : '注册与首充数据会随着好友完成操作自动累计'}}</text>
         </view>
         <view class="section-icon">📊</view>
       </view>
@@ -28,7 +28,7 @@
         </view>
         <view class="summary-item summary-item--green">
           <text class="summary-value">{{paidCount}}</text>
-          <text class="summary-label">已邀请首充</text>
+          <text class="summary-label">{{creditMode ? '历史首充记录' : '已邀请首充'}}</text>
         </view>
       </view>
     </view>
@@ -37,12 +37,14 @@
       <view class="section-head section-head--compact">
         <view>
           <text class="section-title">好友记录</text>
-          <text class="section-subtitle">每位好友的注册与首充状态都会展示在这里</text>
+          <text class="section-subtitle">查看已记录的好友注册状态，当前支付暂未开放</text>
         </view>
         <view class="section-icon section-icon--orange">👥</view>
       </view>
 
-      <view wx:if="{{records.length}}" class="record-list">
+      <view wx:if="{{loading}}" class="bp-state-card"><text class="bp-state-copy">正在读取邀请记录…</text></view>
+      <view wx:elif="{{loadError}}" class="bp-state-card"><text class="bp-state-title">暂时无法查看记录</text><text class="bp-state-copy">{{loadError}}</text><button class="bp-primary" bindtap="loadData">重新加载</button><button class="bp-secondary" bindtap="onBack">返回</button></view>
+      <view wx:elif="{{records.length}}" class="record-list">
         <view wx:for="{{records}}" wx:key="id" class="record-item">
           <image wx:if="{{item.avatarUrl}}" class="avatar" src="{{item.avatarUrl}}" mode="aspectFill" />
           <view wx:else class="avatar avatar-ph">友</view>

@@ -205,3 +205,17 @@
   color: #D0B8A1;
   text-align: left;
 }
+
+/* UI polish: readable text and stable surfaces. */
+.edit-profile-page { height: 100vh; overflow: hidden; }
+.edit-nav-gradient { background: #fff9ef; padding-bottom: 12px; flex-shrink: 0; }
+.edit-scroll { min-height: 0; padding: 0 16px; }
+.avatar-section { margin: 12px 0 24px; }
+.avatar-tip, .field-label { font-size: 13px; line-height: 1.5; color: #756557; }
+.field-card { padding: 16px; border: 1px solid #e7dccd; border-radius: 16px; box-shadow: none; }
+.fields-container { gap: 12px; }
+.field-input, .phone-field-wrap, .phone-hit-btn { min-height: 44px; }
+.field-input, .phone-value, .phone-placeholder { font-size: 16px; font-weight: 500; color: #3f3329; }
+.phone-placeholder { color: #756557; }
+.save-btn { min-height: 48px; height: auto; margin-top: 24px; padding: 12px 18px; font-size: 16px; background: #9a481e; border-radius: 12px; box-shadow: none; }
+.profile-save-note { display: block; font-size: 12px; line-height: 1.6; color: #756557; margin: 12px 0 24px; text-align: center; }

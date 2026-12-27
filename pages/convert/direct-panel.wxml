@@ -1,0 +1,30 @@
+<view class="beta-card direct-settings">
+  <text class="beta-heading">图纸设置</text>
+  <text class="beta-small">格数越多，细节越丰富，完成所需的拼豆也越多。</text>
+  <view class="workbench-setting">
+    <text class="workbench-label">长边格数</text>
+    <app-select id="genSizeSelect" value="{{direct.gridSizeIndex}}" title="{{direct.gridSizeOptions[direct.gridSizeIndex].label}}" options="{{direct.sizeOptionsSelect}}" placement="top" data-method="onSizeDropdownChange" bind:change="onDirectSetting" />
+  </view>
+  <view class="workbench-setting">
+    <text class="workbench-label">自定义格数 <text class="beta-small">24–200 格</text></text>
+    <input class="workbench-input" type="number" maxlength="3" placeholder="可选，默认使用上方格数" value="{{direct.customSizeVal}}" data-method="onCustomSizeInput" bindfocus="onDirectCustomFocus" bindinput="onDirectSetting" bindblur="onDirectCustomBlur" />
+  </view>
+  <view class="workbench-setting">
+    <text class="workbench-label">拼豆品牌</text>
+    <app-select id="genBrandSelect" value="{{direct.brandIndex}}" title="{{direct.brandDisplayTitle}}" options="{{direct.brandOptionsSelect}}" placement="top" data-method="onBrandDropdownChange" bind:change="onDirectSetting" />
+  </view>
+  <view class="workbench-setting">
+    <text class="workbench-label">可用色号</text>
+    <app-select id="genColorSelect" value="{{direct.colorCountValue}}" title="{{direct.colorCountLabel}}" options="{{direct.colorCountOptionsSelect}}" placement="top" data-method="onColorCountDropdownChange" bind:change="onDirectSetting" />
+  </view>
+  <view class="workbench-setting workbench-setting-inline">
+    <view><text class="workbench-label">左右镜像</text><text class="beta-small">按需翻转图纸方向</text></view>
+    <button class="workbench-toggle {{direct.mirrorOn ? 'workbench-toggle-on' : ''}}" data-method="onMirrorToggle" bindtap="onDirectSetting">{{direct.mirrorOn ? '已开启' : '已关闭'}}</button>
+  </view>
+</view>
+<text class="beta-small flow-preview-note">制作时会上传裁剪后的图片进行转换。直接转图不消耗 AI 次数。</text>
+<button class="flow-text-button" bindtap="onBetaPrivacy">图片处理与隐私说明</button>
+<view class="flow-primary-bar">
+  <text wx:if="{{betaError}}" class="beta-small">操作未完成，请查看上方提示。</text>
+  <button class="beta-button beta-button-primary" loading="{{direct.loading || cropProcessing}}" disabled="{{direct.loading || cropProcessing}}" bindtap="onPrimaryDirect">{{!uploadedImage ? '选择图片' : (!sessionReady ? '登录并继续' : (direct.loading ? '正在制作…' : (hasCropSource ? '制作图纸' : '确认图片并继续')))}}</button>
+</view>

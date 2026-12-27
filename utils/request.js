@@ -1,16 +1,11 @@
-const { API_BASE_URL: API_BASE_URL_RAW } = require('./config');
+const { API_BASE_URL: API_BASE_URL_RAW, TOOLS_ONLY_RELEASE } = require('./config');
 const storage = require('./storage');
+const accountIdentity = require('./account-identity');
 const API_BASE_URL = `${API_BASE_URL_RAW}/api`;
 
-const DEBUG_REQUEST = (() => {
-  try {
-    const info = wx.getAccountInfoSync && wx.getAccountInfoSync();
-    const envVersion = info && info.miniProgram && info.miniProgram.envVersion;
-    return envVersion !== 'release';
-  } catch (e) {
-    return true;
-  }
-})();
+// Request/response bodies may contain sessions, image URLs and payment signatures.
+// Do not log them in any build, including the preview/developer build.
+const DEBUG_REQUEST = false;
 
 const ERROR_CODES = {
   PROFILE_INCOMPLETE: 10010,
@@ -20,6 +15,14 @@ const ERROR_MESSAGES = {
   UNAUTHORIZED: 'UNAUTHORIZED',
   PROFILE_INCOMPLETE: 'PROFILE_INCOMPLETE',
 };
+
+function serverError(body, fallback) {
+  const error = new Error((body && body.message) || fallback || '请求失败');
+  if (body && body.code !== undefined) error.code = body.code;
+  if (body && body.data !== undefined) error.data = body.data;
+  if (body && body.data && body.data.errorKey) error.errorKey = body.data.errorKey;
+  return error;
+}
 
 function clearSessionCache() {
   storage.clearSession();
@@ -31,7 +34,7 @@ function openProfileGuardModal(message) {
     content: message || '请先完善昵称和头像后再继续操作',
     confirmText: '去完善',
     success: (res) => {
-      if (res.confirm) wx.switchTab({ url: '/pages/index/index' });
+      if (res.confirm) wx.navigateTo({ url: '/pages/edit-profile/edit-profile' });
     }
   });
 }
@@ -46,6 +49,20 @@ function rejectProfileGuard(body, reject) {
 
 function request(url, method, data, headers) {
   return new Promise((resolve, reject) => {
+    const identitySnapshot = accountIdentity.capture();
+    const route = String(url).split('?')[0];
+    if (/^\/save-requests\//.test(route) || ['/box/drawing-update-v2', '/box/create-v1', '/box/trusted-create-v1', '/draft/create-v1', '/draft/trusted-create-v1'].includes(route)) {
+      // Never replace a frozen pending identity with the currently logged-in one.
+      const active = accountIdentity.current();
+      const frozen = headers && headers['X-Account-Identity'];
+      if (!active || !frozen || frozen !== active.accountIdentity) {
+        const error = new Error(active && frozen ? 'ACCOUNT_IDENTITY_MISMATCH' : 'ACCOUNT_IDENTITY_REQUIRED');
+        error.code = error.message; error.errorKey = error.message; reject(error); return;
+      }
+    }
+    if (TOOLS_ONLY_RELEASE === true && ((String(method).toUpperCase() !== 'GET' && isNewAiRequest(url)) || /\/ai\/task\/[^/?]+\/reuse-upload(?:[?#]|$)/.test(url))) {
+      reject(toolsOnlyError()); return;
+    }
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
     const fullUrl = `${API_BASE_URL}${url}`;
 
@@ -67,6 +84,9 @@ function request(url, method, data, headers) {
         ...(headers || {})
       },
       success: (res) => {
+        if (!accountIdentity.matches(identitySnapshot)) {
+          reject(new Error('SESSION_CHANGED')); return;
+        }
         const body = res.data;
 
         if (DEBUG_REQUEST) {
@@ -76,7 +96,9 @@ function request(url, method, data, headers) {
         if (res.statusCode === 401) {
           clearSessionCache();
           wx.showToast({ title: '登录已过期，请重新登录', icon: 'none', duration: 2000 });
-          reject(new Error(ERROR_MESSAGES.UNAUTHORIZED));
+          const error = serverError(body, ERROR_MESSAGES.UNAUTHORIZED);
+          error.message = ERROR_MESSAGES.UNAUTHORIZED; error.statusCode = 401;
+          reject(error);
           return;
         }
 
@@ -89,14 +111,24 @@ function request(url, method, data, headers) {
             if (rejectProfileGuard(body, reject)) {
               return;
             }
-            reject(new Error(body.message || '请求失败'));
+            const error = serverError(body, '请求失败'); error.statusCode = res.statusCode;
+            reject(error);
             return;
           }
-          resolve(body && body.data !== undefined ? body.data : body);
+          const result = body && body.data !== undefined ? body.data : body;
+          if (method === 'GET' && String(url).split('?')[0] === '/user/profile') {
+            try {
+              accountIdentity.acceptProfile(result, sessionId);
+              if (!accountIdentity.matches(identitySnapshot)) throw new Error('ACCOUNT_IDENTITY_MISMATCH');
+            } catch (error) { reject(error); return; }
+          }
+          resolve(result);
           return;
         }
 
-        reject(new Error((body && body.message) || `HTTP ${res.statusCode}`));
+        const error = serverError(body, `HTTP ${res.statusCode}`);
+        error.statusCode = res.statusCode;
+        reject(error);
       },
       fail: (err) => {
         if (DEBUG_REQUEST) {
@@ -134,38 +166,85 @@ function del(url, headers) {
   return request(url, 'DELETE', undefined, headers);
 }
 
-function uploadImage(filePath) {
-  return new Promise((resolve, reject) => {
-    const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
-    const fullUrl = `${API_BASE_URL}/image/upload`;
+// Call only after checking the captured identity: a late401 must not log out
+// the replacement session. HTTP status remains authoritative even without JSON.
+function uploadResponse(res, failureMessage, parseMessage) {
+  if (res.statusCode === 401) {
+    clearSessionCache();
+    const error = new Error(ERROR_MESSAGES.UNAUTHORIZED);
+    error.statusCode = 401;
+    throw error;
+  }
+  let body, malformed = false;
+  try { body = JSON.parse(res.data); }
+  catch (_) { malformed = true; }
+  if (!(res.statusCode >= 200 && res.statusCode < 300)) {
+    const fallback = res.statusCode >= 500 ? '服务暂时不可用，请稍后重试' : failureMessage;
+    // A success envelope on a failed HTTP response cannot supply success text.
+    const error = serverError(body && body.code !== 0 ? body : null, fallback);
+    error.statusCode = res.statusCode;
+    throw error;
+  }
+  if (malformed) {
+    const error = new Error(parseMessage);
+    error.statusCode = res.statusCode;
+    throw error;
+  }
+  if (!body || body.code !== 0) {
+    const error = serverError(body, failureMessage);
+    error.statusCode = res.statusCode;
+    throw error;
+  }
+  return body.data;
+}
 
-    wx.uploadFile({
+function uploadImage(filePath, path = '/image/upload', formData = {}, options = {}) {
+  return new Promise((resolve, reject) => {
+    const identitySnapshot = accountIdentity.capture();
+    if (TOOLS_ONLY_RELEASE === true && isNewAiRequest(path)) {
+      reject(toolsOnlyError()); return;
+    }
+    const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
+    const fullUrl = `${API_BASE_URL}${path}`;
+
+    const task = wx.uploadFile({
       url: fullUrl,
       filePath,
       name: 'file',
-      timeout: 30000,
+      formData,
+      timeout: Math.min(60000, Math.max(1000, Number(options.timeout) || 30000)),
       header: { 'X-Session-Id': sessionId },
       success: (res) => {
+        if (!accountIdentity.matches(identitySnapshot)) {
+          reject(new Error('SESSION_CHANGED')); return;
+        }
         try {
-          const body = JSON.parse(res.data);
-          if (body && body.code === 0) {
-            resolve(body.data);
-          } else {
-            reject(new Error((body && body.message) || '上传失败'));
-          }
+          resolve(uploadResponse(res, '上传失败', '解析上传结果失败'));
         } catch (e) {
-          reject(new Error('解析上传结果失败'));
+          reject(e);
         }
       },
       fail: (err) => {
         reject(new Error(err.errMsg || '网络错误'));
       }
     });
+    if (typeof options.onTask === 'function') options.onTask(task);
   });
+}
+
+function isNewAiRequest(url) {
+  const route = String(url || '').split(/[?#]/)[0].replace(/\/+$/, '');
+  return ['/ai/generate', '/ai/temp-beta/upload', '/ai/temp-beta/quote'].includes(route);
+}
+function toolsOnlyError() {
+  const error = new Error('AI 生成尚未开放，请使用直接转图或空白画板。');
+  error.code = 'TOOLS_ONLY_RELEASE';
+  return error;
 }
 
 function postPatternExperiment(filePath, params) {
   return new Promise((resolve, reject) => {
+    const identitySnapshot = accountIdentity.capture();
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
     const fullUrl = `${API_BASE_URL}/pattern/experimental/process`;
     const formData = {};
@@ -183,15 +262,11 @@ function postPatternExperiment(filePath, params) {
       timeout: 60000,
       header: { 'X-Session-Id': sessionId },
       success: (res) => {
+        if (!accountIdentity.matches(identitySnapshot)) { reject(new Error('SESSION_CHANGED')); return; }
         try {
-          const body = JSON.parse(res.data);
-          if (body && body.code === 0) {
-            resolve(body.data);
-          } else {
-            reject(new Error((body && body.message) || '实验图纸生成失败'));
-          }
+          resolve(uploadResponse(res, '实验图纸生成失败', '解析实验图纸结果失败'));
         } catch (e) {
-          reject(new Error('解析实验图纸结果失败'));
+          reject(e);
         }
       },
       fail: (err) => {
@@ -201,4 +276,18 @@ function postPatternExperiment(filePath, params) {
   });
 }
 
-module.exports = { request, get, post, put, delete: del, uploadImage, postPatternExperiment, ERROR_CODES, ERROR_MESSAGES };
+function forOwner(owner, isCurrent = () => true, onTask) {
+  const identitySnapshot = accountIdentity.capture();
+  const check = () => {
+    if (owner !== storage.get(storage.KEYS.SESSION_ID, '') || !accountIdentity.matches(identitySnapshot) || !isCurrent()) throw new Error('OPERATION_CANCELLED');
+  };
+  const run = fn => { try { check(); return Promise.resolve(fn()).then(value => { check(); return value; }); } catch (err) { return Promise.reject(err); } };
+  return {
+    get: (...args) => run(() => get(...args)), post: (...args) => run(() => post(...args)),
+    put: (...args) => run(() => put(...args)), delete: (...args) => run(() => del(...args)),
+    uploadImage: (file, route, form, options) => run(() => uploadImage(file, route, form, { ...options, onTask })),
+    postPatternExperiment: (...args) => run(() => postPatternExperiment(...args)),
+  };
+}
+
+module.exports = { request, get, post, put, delete: del, uploadImage, postPatternExperiment, forOwner, ERROR_CODES, ERROR_MESSAGES };

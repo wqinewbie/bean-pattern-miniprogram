@@ -1,17 +1,20 @@
 const request = require('../../utils/request');
-const { API_BASE_URL } = require('../../utils/config');
+const { API_BASE_URL, TEMP_EXTERNAL_API_BETA, TOOLS_ONLY_RELEASE } = require('../../utils/config');
 const { cacheProfile, requireLogin } = require('../../utils/profile-guard');
 const storage = require('../../utils/storage');
 const store = require('../../utils/store');
 const { getSafeAreaLayout } = require('../../utils/safe-area');
 const analytics = require('../../utils/analytics');
+const creditUi = require('../../utils/credit-ui');
 
 const DEFAULT_NICKNAME = '魔法师小豆';
 const EMPTY_STATS = { total: 0, success: 0, ai: 0, saved: 0 };
 
 Page({
   data: {
+    toolsOnlyRelease: TOOLS_ONLY_RELEASE === true,
     userInfo: null,
+    isLoggedIn: false,
     stats: EMPTY_STATS,
     loading: false,
     
@@ -20,9 +23,12 @@ Page({
     showGiftPanel: false,
     showTaskPanel: false,
     showSettingsPanel: false,
+    showLegacyTools: false,
     
     // AI魔法次数
     magicCount: 0,
+    creditMode: creditUi.creditMode,
+    creditWallet: null, creditLoading: false, walletError: '',
     
     // 礼品包
     gifts: [],
@@ -31,6 +37,9 @@ Page({
     giftTabs: [],
     visibleGifts: [],
     
+    // Never present a failed status read as an actionable zero balance.
+    checkinLoading: false, checkinLoaded: false, checkinError: '',
+    tasksLoading: false, tasksError: '',
     // 签到
     checkinStatus: {
       continuousDays: 0,
@@ -92,7 +101,7 @@ Page({
   syncTabBar() {
     const tabBar = this.getTabBar && this.getTabBar();
     if (tabBar && typeof tabBar.setSelected === 'function') {
-      tabBar.setSelected(3);
+      tabBar.setSelected(2);
     }
     this.updateTabBarVisibility();
   },
@@ -136,7 +145,6 @@ Page({
     this.calcSafeAreas();
     this.loadWatermarkSetting();
     this.loadLocalData();
-    this.loadNotifications();
     this.loadHelpFaqs();
   },
 
@@ -156,6 +164,8 @@ Page({
   },
 
   onShow() {
+    this.syncProfileOwner();
+    creditUi.showWallet(this);
     this._navigatingFromPanel = false;
     this.syncTabBar();
     this.calcSafeAreas();
@@ -167,6 +177,7 @@ Page({
   },
 
   onHide() {
+    creditUi.hideWallet(this);
     const tabBar = this.getTabBar && this.getTabBar();
     if (tabBar && typeof tabBar.setHidden === 'function') {
       tabBar.setHidden(this.shouldHideTabBar());
@@ -174,10 +185,32 @@ Page({
   },
 
   onUnload() {
+    creditUi.hideWallet(this);
     const tabBar = this.getTabBar && this.getTabBar();
     if (tabBar && typeof tabBar.setHidden === 'function') {
       tabBar.setHidden(false);
     }
+  },
+
+  syncProfileOwner() {
+    const owner = storage.get(storage.KEYS.SESSION_ID, '');
+    if (owner === this._profileOwner) return;
+    this._profileOwner = owner;
+    this._taskRefreshSeq++;
+    this._checkinRead = (this._checkinRead || 0) + 1;
+    this.setData({ checkinLoading: false, checkinLoaded: false, checkinError: '', tasksLoading: false, tasksError: '', magicCount: 0, gifts: [], visibleGifts: [], giftTabs: [], availableGiftCount: 0,
+      tasks: [], pendingTaskCount: 0, pendingShareTaskCode: '', inviteCode: '', notifications: [], unreadCount: 0,
+      showMagicPanel: false, showGiftPanel: false, showTaskPanel: false, showLegacyTools: false, _checkinStateDirty: false,
+      checkinStatus: { continuousDays: 0, totalDays: 0, canClaim: false, checkedInToday: false,
+        requiredDays: 3, rewardValue: 0, rewardLabel: '奖励内容以服务端记录为准' } });
+  },
+
+  loadCreditWallet() { return creditUi.loadWallet(this); },
+
+  onLoginSuccess() {
+    this.syncProfileOwner();
+    if (this.data.creditMode) creditUi.showWallet(this);
+    this.loadProfile();
   },
 
   loadLocalData() {
@@ -221,6 +254,7 @@ Page({
     let count = 0;
     if (Array.isArray(tasks)) {
       tasks.forEach((task) => {
+        if ((task.rewardBlocked || task.paymentBlocked) && task.handlerType !== 'CHECKIN') return;
         if ((task.status || 0) !== 2) {
           count += 1;
         }
@@ -250,10 +284,11 @@ Page({
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
     if (!sessionId) return Promise.resolve([]);
     const refreshSeq = ++this._taskRefreshSeq;
+    this.setData({ tasksLoading: true, tasksError: '' });
     const applyTasks = (tasks) => {
-      if (refreshSeq === this._taskRefreshSeq) {
+      if (sessionId === storage.get(storage.KEYS.SESSION_ID, '') && refreshSeq === this._taskRefreshSeq) {
         this.setData({
-          tasks,
+          tasks, tasksLoading: false, tasksError: '',
           pendingTaskCount: this.calcPendingTaskCountFromServer(tasks)
         });
       }
@@ -290,7 +325,9 @@ Page({
         });
       })
       .catch((err) => {
-        console.log('加载任务失败', err);
+        if (sessionId === storage.get(storage.KEYS.SESSION_ID, '') && refreshSeq === this._taskRefreshSeq) {
+          this.setData({ tasksLoading: false, tasksError: '任务暂未读取，请检查网络后重试' });
+        }
         return [];
       });
   },
@@ -363,6 +400,7 @@ Page({
             : (status === 1 ? '领取奖励' : '去完成');
     const progressDisplay = config.progressText || (config.handlerType === 'REVIEW_TASK' ? '' : `${currentCount}/${targetCount}`);
 
+    const rewardUi = creditUi.rewardState(config);
     return {
       id: config.taskCode,
       taskCode: config.taskCode,
@@ -371,7 +409,10 @@ Page({
       description: config.description || '',
       rewardType,
       rewardValue,
-      rewardText,
+      rewardText: rewardUi.rewardBlockMessage || rewardText,
+      ...rewardUi,
+      rewardClaimable: config.rewardClaimable,
+      rewardBlockCode: config.rewardBlockCode,
       rewardItems: config.rewardItems || [],
       actionText,
       progressDisplay,
@@ -413,26 +454,50 @@ Page({
 
   loadNotifications() {
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
+    const epoch = this._notificationEpoch = (this._notificationEpoch || 0) + 1;
     if (!sessionId) {
       this.setData({ notifications: [], unreadCount: 0 });
       return;
     }
 
     // 从后端获取通知列表
-    request.get('/notification/list', { limit: 50 })
+    return request.get('/notification/list', { limit: 50 })
       .then(notifications => {
+        if (sessionId !== storage.get(storage.KEYS.SESSION_ID, '') || epoch !== this._notificationEpoch) return;
         if (Array.isArray(notifications)) {
           const unreadCount = notifications.filter(item => !item.read).length;
           this.setData({ notifications, unreadCount });
         }
       })
       .catch(err => {
+        if (sessionId !== storage.get(storage.KEYS.SESSION_ID, '') || epoch !== this._notificationEpoch) return;
         console.error('加载通知失败:', err);
         this.setData({ notifications: [], unreadCount: 0 });
       });
   },
 
   loadHelpFaqs() {
+    if (TEMP_EXTERNAL_API_BETA === true) {
+      this.setData({ helpFaqs: [
+        {
+          question: '如何开始创建拼豆图纸？',
+          answer: '选择“转图纸”上传图片，拖拽、缩放确认裁剪范围后生成图纸。AI 生成体验版也从上传图片开始，当前仅使用国内服务；选图、裁剪确认后立即生成 AI 预览，再按需制作拼豆图纸。',
+        },
+        {
+          question: 'AI 体验如何使用积分？',
+          answer: 'AI 体验向白名单限量开放，使用服务端发放的赠送积分。各风格消耗不同，请先查看本次报价和可用余额，再确认生成。本版本充值和支付暂未开放。',
+        },
+        {
+          question: '生成的图纸可以编辑吗？',
+          answer: '普通图片生成的方形图纸可进入编辑并保存修订；矩形图纸暂不支持旧画板编辑。AI 结果仅作为体验参考，不开放专业图纸编辑，可能与原图存在差异，不保证身份或专业制作质量。',
+        },
+        {
+          question: '如何查看和保存结果？',
+          answer: '可查看原图、拼豆效果图和色号图，在本人历史中重新打开结果。按页面按钮并授权后可保存图片到相册；AI 效果图和色号图保留体验标识。本版本不提供一键生成分享海报。',
+        },
+      ] });
+      return;
+    }
     const faqs = [
       {
         question: '如何开始创建我的第一个拼豆图纸？',
@@ -478,6 +543,7 @@ Page({
     const isVip = vipExpire && new Date(vipExpire) > new Date();
 
     this.setData({
+      isLoggedIn: !!storage.get(storage.KEYS.SESSION_ID, ''),
       userInfo: { nickName: nickName || DEFAULT_NICKNAME, avatarUrl },
       phone,
       isVip: !!isVip,
@@ -489,14 +555,16 @@ Page({
     if (!sessionId) return;
 
     if (showLoading) this.setData({ loading: true });
+    const includeLegacy = !this.data.creditMode || this.data.showLegacyTools;
     return Promise.all([
       request.get('/user/profile'),
-      request.get('/user/stats'),
-      request.get('/gift/my'),
-      this.loadTasksFromServer(),
-      request.get('/invite/my-code').catch(() => null)
+      includeLegacy ? request.get('/user/stats').catch(() => null) : Promise.resolve(null),
+      includeLegacy ? request.get('/gift/my').catch(() => null) : Promise.resolve(null),
+      includeLegacy ? this.loadTasksFromServer() : Promise.resolve(null),
+      includeLegacy ? request.get('/invite/my-code').catch(() => null) : Promise.resolve(null)
     ])
       .then(([profile, stats, gifts, tasks, inviteData]) => {
+        if (sessionId !== storage.get(storage.KEYS.SESSION_ID, '')) return;
         if (profile && profile.nickName) {
           storage.set(storage.KEYS.NICK_NAME, profile.nickName);
           storage.set(storage.KEYS.AVATAR_URL, profile.avatarUrl || '');
@@ -506,7 +574,7 @@ Page({
           storage.set(storage.KEYS.MAGIC_COUNT, Number(profile.aiQuota || 0));
         }
 
-        const normalizedGifts = Array.isArray(gifts) ? this.normalizeGifts(gifts) : [];
+        const normalizedGifts = Array.isArray(gifts) ? this.normalizeGifts(gifts) : (this.data.gifts || []);
         const availableGiftCount = this.persistGiftCount(normalizedGifts);
         const giftTabs = this.buildGiftTabs(normalizedGifts);
         const visibleGifts = this.filterGiftsByTab(normalizedGifts, this.data.giftTab);
@@ -548,8 +616,15 @@ Page({
     return this.loadProfile();
   },
 
+  onToggleLegacyTools() {
+    const showLegacyTools = !this.data.showLegacyTools;
+    this.setData({ showLegacyTools });
+    if (showLegacyTools) return this.loadProfile();
+  },
+
   // ─── 弹框控制 ───
   onShowMagicPanel() {
+    if (this.data.creditMode) this.loadCreditWallet();
     analytics.track('quota_panel_view', {
       source: 'profile',
       ai_quota: this.data.magicCount,
@@ -664,17 +739,19 @@ Page({
       const used = gift.status === 1;
       const expiringSoon = !expired && !used && expireTime && expireTime - now <= 3 * 24 * 60 * 60 * 1000;
       const tabStatus = expired ? 'expired' : used ? 'used' : 'available';
+      const rewardUi = creditUi.rewardState(gift);
       return {
         ...gift,
+        ...rewardUi,
         subtitle: this.getGiftSourceLabel(gift),
         expireText: this.formatGiftExpire(gift.expireAt),
         isPackageGift: gift.giftCode === 'GIFT_PACKAGE',
         expiringSoon,
         tabStatus,
-        statusText: expired ? '已过期' : used ? '已使用' : '可使用',
+        statusText: expired ? '已过期' : used ? '已使用' : (rewardUi.rewardBlocked || rewardUi.paymentBlocked) ? '暂不可用' : '可使用',
         statusClass: expired ? 'expired' : used ? 'used' : 'available',
         itemClass: expired ? 'gift-item--expired' : used ? 'gift-item--used' : '',
-        canUse: tabStatus === 'available'
+        canUse: tabStatus === 'available' && !rewardUi.rewardBlocked && !rewardUi.paymentBlocked
       };
     });
   },
@@ -683,7 +760,7 @@ Page({
     const arr = Array.isArray(gifts) ? gifts : [];
     const count = (status) => arr.filter((gift) => gift && gift.tabStatus === status).length;
     return [
-      { key: 'available', label: '可使用', count: count('available') },
+      { key: 'available', label: this.data.creditMode ? '未使用' : '可使用', count: count('available') },
       { key: 'used', label: '已使用', count: count('used') },
       { key: 'expired', label: '已过期', count: count('expired') }
     ];
@@ -730,6 +807,8 @@ Page({
     if (this.data.processing) return;
     const gift = e.detail.gift;
     if (!gift) return;
+    const rewardUi = creditUi.rewardState(gift);
+    if (rewardUi.rewardBlocked || rewardUi.paymentBlocked) { wx.showToast({ title: rewardUi.rewardBlockMessage, icon: 'none' }); return; }
 
     const giftCode = String(gift.giftCode || '').toUpperCase();
     const usageMode = String(gift.usageMode || '').toUpperCase();
@@ -775,7 +854,7 @@ Page({
         this.refreshGiftState();
       })
       .catch((err) => {
-        wx.showToast({ title: err.message || (redeemNow ? '兑换失败' : '使用失败'), icon: 'none' });
+        wx.showToast({ title: creditUi.rewardError(err, redeemNow ? '兑换失败' : '使用失败'), icon: 'none' });
       })
       .finally(() => {
         this.setData({ processing: false });
@@ -879,10 +958,14 @@ Page({
   // 加载签到状态
   loadCheckinStatus() {
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
-    if (!sessionId) return;
-
-    request.get('/checkin/status')
+    if (!sessionId) return Promise.resolve(null);
+    const read = this._checkinRead = (this._checkinRead || 0) + 1;
+    const current = () => sessionId === storage.get(storage.KEYS.SESSION_ID, '') && read === this._checkinRead;
+    this.setData({ checkinLoading: true, checkinError: '' });
+    return request.get('/checkin/status')
       .then((data) => {
+        if (!current()) return;
+        if (!data || typeof data !== 'object') throw new Error('签到状态未读取');
         if (data) {
           // 如果刚刚完成签到或领取，服务器数据可能还未同步
           // 保留本地已更新的关键状态，避免按钮闪烁
@@ -915,9 +998,12 @@ Page({
           const remainingDays = data.canClaim ? 0 : Math.max(requiredDays - continuousDays, 0);
 
           this.setData({
+            checkinLoading: false, checkinLoaded: true, checkinError: '',
             checkinStatus: {
               ...this.data.checkinStatus,
               ...data,
+              ...creditUi.rewardState(data),
+              rewardLabel: this.data.creditMode ? '领取服务端奖励' : `领取奖励 +${data.rewardValue || 0}次AI`,
               remainingDays,
               calendarArray: calendarArray
             }
@@ -925,12 +1011,13 @@ Page({
         }
       })
       .catch((err) => {
-        console.error('加载签到状态失败', err);
+        if (current()) this.setData({ checkinLoading: false, checkinError: '签到状态暂未读取，请检查网络后重试' });
       });
   },
 
   // 执行签到
   onCheckin() {
+    if (!this.data.checkinLoaded || this.data.checkinLoading || this.data.checkinError) return;
     if (!requireLogin()) return;
     if (this.data.processing) return;
     this.setData({ processing: true });
@@ -1009,8 +1096,11 @@ Page({
 
   // 领取签到奖励
   onClaimCheckinReward() {
+    if (!this.data.checkinLoaded || this.data.checkinLoading || this.data.checkinError) return;
     if (!requireLogin()) return;
     if (this.data.processing) return;
+    const rewardUi = creditUi.rewardState(this.data.checkinStatus);
+    if (rewardUi.rewardBlocked) { wx.showToast({ title: rewardUi.rewardBlockMessage, icon: 'none' }); return; }
     this.setData({ processing: true });
     request.post('/checkin/claim')
       .then((result) => {
@@ -1051,7 +1141,7 @@ Page({
       })
       .catch((err) => {
         wx.showToast({
-          title: err.message || '领取失败',
+          title: creditUi.rewardError(err, '领取失败'),
           icon: 'none'
         });
       })
@@ -1069,6 +1159,10 @@ Page({
     const task = (e.detail && e.detail.task) || e.currentTarget.dataset.task;
     if (!task) return;
     const taskCode = task.taskCode || '';
+    const rewardUi = creditUi.rewardState(task);
+    if (rewardUi.paymentBlocked || rewardUi.rewardBlocked && (task.handlerType !== 'CHECKIN' || task.canClaim)) {
+      wx.showToast({ title: rewardUi.rewardBlockMessage, icon: 'none' }); return;
+    }
 
     if (task.handlerType === 'CHECKIN') {
       if (task.canClaim) {
@@ -1095,7 +1189,7 @@ Page({
             this.refreshProfileQuietly();
           })
           .catch((err) => {
-            wx.showToast({ title: err.message || '领取失败', icon: 'none' });
+            wx.showToast({ title: creditUi.rewardError(err, '领取失败'), icon: 'none' });
           })
           .finally(() => {
             this.setData({ processing: false, taskActionProcessingCode: '' });
@@ -1124,7 +1218,7 @@ Page({
             this.refreshProfileQuietly();
           })
           .catch((err) => {
-            wx.showToast({ title: err.message || '领取失败', icon: 'none' });
+            wx.showToast({ title: creditUi.rewardError(err, '领取失败'), icon: 'none' });
           })
           .finally(() => {
             this.setData({ processing: false, taskActionProcessingCode: '' });
@@ -1151,7 +1245,7 @@ Page({
             this.refreshProfileQuietly();
           })
           .catch((err) => {
-            wx.showToast({ title: err.message || '领取失败', icon: 'none' });
+            wx.showToast({ title: creditUi.rewardError(err, '领取失败'), icon: 'none' });
           })
           .finally(() => {
             this.setData({ processing: false, taskActionProcessingCode: '' });
@@ -1177,7 +1271,7 @@ Page({
           this.refreshProfileQuietly();
         })
         .catch((err) => {
-          wx.showToast({ title: err.message || '领取失败', icon: 'none' });
+          wx.showToast({ title: creditUi.rewardError(err, '领取失败'), icon: 'none' });
         })
         .finally(() => {
           this.setData({ processing: false, taskActionProcessingCode: '' });
@@ -1235,9 +1329,9 @@ Page({
     }
 
     return {
-      title: '拼豆魔法屋 - 免费AI生成拼豆图纸',
-      path: '/pages/index/index',
-      imageUrl: '/images/share.jpg'
+      title: '拼豆魔法屋 - 一起制作喜欢的拼豆图纸',
+      path: '/pages/convert/convert',
+      imageUrl: '/assets/icons/convert-icon-red-uhd.png'
     };
   },
 
@@ -1248,12 +1342,20 @@ Page({
     wx.showToast({ title: enabled ? '已开启云端处理' : '已关闭云端处理', icon: 'none' });
   },
 
+  openWatermarkMembership() {
+    if (creditUi.paymentClosed) {
+      wx.showToast({ title: '会员自定义水印暂未开放', icon: 'none' });
+      return;
+    }
+    this.onCloseAllPanels();
+    this.navigateToVipTab('vip');
+  },
+
   onWatermarkChange(e) {
     const enabled = !!e.detail.value;
     if (!this.data.canCustomizeWatermark) {
       this.setData({ draftWatermarkEnabled: true });
-      this.onCloseAllPanels();
-      this.navigateToVipTab('vip');
+      this.openWatermarkMembership();
       return;
     }
     this.setData({ draftWatermarkEnabled: enabled });
@@ -1261,8 +1363,7 @@ Page({
 
   onWatermarkTextChange(e) {
     if (!this.data.canCustomizeWatermark) {
-      this.onCloseAllPanels();
-      this.navigateToVipTab('vip');
+      this.openWatermarkMembership();
       return;
     }
     this.setData({ draftWatermarkText: e.detail.value });
@@ -1270,17 +1371,13 @@ Page({
 
   onCustomWatermarkTap() {
     if (!this.data.canCustomizeWatermark) {
-      this.onCloseAllPanels();
-      this.navigateToVipTab('vip');
+      this.openWatermarkMembership();
     }
   },
 
   async onConfirmSettings() {
-    const { draftWatermarkEnabled, draftWatermarkText } = this.data;
-
-    // 保存到本地存储（用于离线场景）
-    storage.set(storage.KEYS.WATERMARK_ENABLED, draftWatermarkEnabled);
-    storage.set(storage.KEYS.WATERMARK_TEXT, draftWatermarkText);
+    const { draftWatermarkEnabled } = this.data;
+    const draftWatermarkText = String(this.data.draftWatermarkText || '').trim();
 
     // 有自定义权限时才同步到服务器，避免本地VIP缓存和后端权限不一致时报错。
     if (this.data.canCustomizeWatermark) {
@@ -1292,13 +1389,14 @@ Page({
           customText: draftWatermarkText
         });
 
-        // 保存成功后，立即更新全局状态
-        const wmConfig = store.get('watermarkConfig', null);
-        if (wmConfig) {
-          wmConfig.enabled = draftWatermarkEnabled;
-          wmConfig.text = draftWatermarkText || store.get('appName', '');
-          store.set('watermarkConfig', wmConfig);
-        }
+        // 只有服务器确认成功后才提交离线配置；失败时保留原配置和待重试输入。
+        storage.set(storage.KEYS.WATERMARK_ENABLED, draftWatermarkEnabled);
+        storage.set(storage.KEYS.WATERMARK_TEXT, draftWatermarkText);
+        store.set('watermarkConfig', {
+          ...(store.get('watermarkConfig', null) || {}),
+          enabled: draftWatermarkEnabled,
+          text: draftWatermarkText
+        });
 
         wx.hideLoading();
         this.setData({
@@ -1311,13 +1409,24 @@ Page({
         wx.hideLoading();
         console.error('[profile] 保存水印配置失败', e);
         if (e && e.message && e.message.indexOf('VIP') !== -1) {
+          // 权限已被服务器撤回，旧的关闭水印缓存不能继续用于导出。
+          store.set('watermarkConfigLoaded', false);
+          store.set('canCustomizeWatermark', false);
+          store.set('watermarkConfig', {
+            enabled: true, text: '', isVip: false, canCustomize: false
+          });
+          storage.remove(storage.KEYS.WATERMARK_ENABLED);
+          storage.remove(storage.KEYS.WATERMARK_TEXT);
           this.setData({
             isVip: false,
             canCustomizeWatermark: false,
             watermarkPrivilegeLoaded: true,
-            watermarkEnabled: draftWatermarkEnabled,
-            watermarkText: draftWatermarkText,
+            watermarkEnabled: true,
+            watermarkText: '',
+            draftWatermarkEnabled: true,
+            draftWatermarkText: '',
           });
+          await this.syncWatermarkConfigFromServer();
           this.onCloseAllPanels();
           wx.showToast({ title: '仅VIP可自定义水印', icon: 'none' });
           return;
@@ -1325,12 +1434,7 @@ Page({
         wx.showToast({ title: '保存失败，请重试', icon: 'error' });
       }
     } else {
-      this.setData({
-        watermarkEnabled: draftWatermarkEnabled,
-        watermarkText: draftWatermarkText,
-      });
       this.onCloseAllPanels();
-      wx.showToast({ title: '设置已保存', icon: 'success' });
     }
   },
 
@@ -1376,14 +1480,12 @@ Page({
           canCustomizeWatermark,
           watermarkPrivilegeLoaded: true
         };
-        if (canCustomizeWatermark) {
-          nextData.watermarkEnabled = watermark.enabled !== false;
-          nextData.watermarkText = watermark.text || '';
-          nextData.draftWatermarkEnabled = watermark.enabled !== false;
-          nextData.draftWatermarkText = watermark.text || '';
-          storage.set(storage.KEYS.WATERMARK_ENABLED, nextData.watermarkEnabled);
-          storage.set(storage.KEYS.WATERMARK_TEXT, nextData.watermarkText);
-        }
+        nextData.watermarkEnabled = watermark.enabled !== false;
+        nextData.watermarkText = watermark.text || '';
+        nextData.draftWatermarkEnabled = watermark.enabled !== false;
+        nextData.draftWatermarkText = watermark.text || '';
+        storage.set(storage.KEYS.WATERMARK_ENABLED, nextData.watermarkEnabled);
+        storage.set(storage.KEYS.WATERMARK_TEXT, nextData.watermarkText);
         this.setData(nextData);
         return config;
       })
@@ -1403,6 +1505,7 @@ Page({
           const pendingTaskCount = this.calcPendingTaskCount(false, tasks);
           this.setData({
             userInfo: null,
+    isLoggedIn: false,
             stats: EMPTY_STATS,
             magicCount: 0,
             checkedIn: false,
@@ -1450,7 +1553,7 @@ Page({
   },
 
   onVip() {
-    this.navigateToVipTab('vip');
+    this.navigateToVipTab(this.data.creditMode ? 'credits' : 'vip');
   },
 
   onGoHistory() {
@@ -1465,7 +1568,7 @@ Page({
 
   onGoMyPatterns() {
     if (!requireLogin()) return;
-    wx.navigateTo({ url: '/pages/my-patterns/my-patterns' });
+    wx.switchTab({ url: '/pages/my-patterns/my-patterns' });
   },
 
   onLogout() {
@@ -1478,6 +1581,7 @@ Page({
           storage.remove(storage.KEYS.VIP_EXPIRE);
           this.setData({
             userInfo: null,
+    isLoggedIn: false,
             stats: EMPTY_STATS,
             isVip: false,
             phone: '',

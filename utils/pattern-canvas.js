@@ -3,6 +3,23 @@
  * 绘制带坐标轴标签和底部色号汇总块的图纸，供 result / preview 共享
  */
 
+const { aiLabelHeight, drawAiExportLabel } = require('./ai-export-label');
+
+// Display aliases are temporary references; preserve full IDs in saved materials.
+function isUnmatchedColorId(id) { return /^HEX_/i.test(String(id || '')); }
+function buildGridColorLabels(items) {
+  const ordered = (items || []).slice().sort((a,b) => b.count-a.count || String(a.id).localeCompare(String(b.id)));
+  const reserved = new Set(ordered.filter(item => !isUnmatchedColorId(item.id)).map(item => String(item.id).toUpperCase()));
+  const labels = new Map(); let next = 0;
+  ordered.forEach(item => {
+    const id = String(item.id);
+    if (!isUnmatchedColorId(id)) { labels.set(id,id); return; }
+    let alias; do { alias = `U${++next}`; } while (reserved.has(alias));
+    reserved.add(alias); labels.set(id,alias);
+  });
+  return labels;
+}
+
 function adaptCtx(ctx) {
   if (!ctx) return ctx;
   if (typeof ctx.setFillStyle === 'function' && typeof ctx.fillRect === 'function') {
@@ -45,6 +62,18 @@ function setTextFont(ctx, size, weight) {
   else if (ctx && typeof ctx.setFontSize === 'function') ctx.setFontSize(size);
 }
 
+function readableCodeColor(color) {
+  // Pick the opaque black/white foreground with the higher contrast on the
+  // actual bead RGB. Color codes are instructions, so dense grids must not
+  // fade their labels to preserve the appearance of the separate effect tab.
+  const linear = value => {
+    const channel = Math.max(0, Math.min(255, Number(value) || 0)) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? '#000000' : '#ffffff';
+}
+
 /**
  * 在给定的 canvas context 上绘制色号图
  * @param {Object} ctx - canvas.getContext('2d') 返回的 context
@@ -60,11 +89,38 @@ function setTextFont(ctx, size, weight) {
  *             effectiveOuterSize, effectiveGridWidth, effectiveGridHeight, offsetX, offsetY,
  *             summaryLen, summaryHeight, boardWrapWidth, boardWrapHeight, headerHeight }}
  */
+// One geometry calculation is shared by sizing and drawing.
+function summaryLayout(itemCount, cellSize, availableWidth, outerSize, minimum = 40) {
+  if (!itemCount) return { blockSize: 0, spacing: 0, columns: 0, rows: 0, width: 0, height: 0 };
+  let blockSize = Math.max(minimum, Math.floor(cellSize * 1.2));
+  let spacing = Math.floor(blockSize * 0.1);
+  let columns = Math.max(1, Math.floor((availableWidth + spacing) / (blockSize + spacing)));
+  if (Math.ceil(itemCount / columns) > 2) {
+    const target = Math.ceil(itemCount / 2);
+    const fitted = Math.floor((availableWidth - (target - 1) * spacing) / target);
+    if (fitted >= minimum) {
+      blockSize = Math.min(blockSize, fitted);
+    } else {
+      blockSize = minimum;
+      spacing = Math.floor(blockSize * 0.1);
+    }
+    columns = Math.max(1, Math.floor((availableWidth + spacing) / (blockSize + spacing)));
+  }
+  const rows = Math.ceil(itemCount / columns);
+  const gap = Math.floor(outerSize * 0.5);
+  return {
+    blockSize, spacing, columns, rows,
+    width: columns * blockSize + (columns - 1) * spacing,
+    height: gap + rows * blockSize + (rows - 1) * spacing
+  };
+}
+
 function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, options = {}) {
   ctx = adaptCtx(ctx);
 
   // 提取配置
   const appName = options.appName || '拼豆魔法屋';
+  const aiGenerated = options.aiGenerated === true;
   const watermark = options.watermark || null;
 
   // 从 gridData 推导实际网格行列数（兼容非方形网格）
@@ -112,13 +168,13 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
 
   let summaryItems = Array.from(countById.entries())
     .map(([id, count]) => ({ id, count }))
-    .sort((a, b) => b.count - a.count);
+    .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
 
   if (!summaryItems.length && Array.isArray(colorPalette) && colorPalette.length) {
     summaryItems = colorPalette
       .filter((c) => c && (c.id || c.name) && Number(c.count) > 0)
       .map((c) => ({ id: String(c.id || c.name).trim(), count: Number(c.count) }))
-      .sort((a, b) => b.count - a.count);
+      .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
   }
 
   console.log('[pattern-canvas] 色号汇总统计', {
@@ -128,6 +184,18 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
   });
 
   const maxCanvasSize = Math.max(512, Number(options.maxCanvasSize) || 2048);
+  // Unknown RGBs keep their complete identity in the legend. U labels are
+  // local references, never manufacturer bead codes.
+  const gridLabels = buildGridColorLabels(summaryItems);
+  const unknownCount = summaryItems.filter(item => isUnmatchedColorId(item.id)).length;
+  const widthAt = (text, size) => {
+    setTextFont(ctx, size, 700);
+    return ctx.measureText(text).width || size * String(text).length * 0.6;
+  };
+  const minimumBlockSize = Math.max(40, ...summaryItems.map(item => Math.ceil(Math.max(
+    widthAt(item.id, 10), widthAt(`${gridLabels.get(item.id) !== item.id ? gridLabels.get(item.id) + ' · ' : ''}×${item.count}`, 10)
+  )) + 12));
+  const minimumCellSize = Math.max(1, ...summaryItems.map(item => Math.ceil(widthAt(gridLabels.get(item.id), 4) / 0.74)));
   var workingBoardSize = boardSize;
   var axisPad = 0;
   var boardWrapWidth = 0;
@@ -141,6 +209,7 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
   if (appName) {
     headerHeight = Math.max(40, Math.floor(boardSize * 0.025));
   }
+  if (unknownCount) headerHeight = Math.max(64, headerHeight);
 
   // 迭代缩小直到总尺寸不超 maxCanvasSize
   var totalGridDim = Math.max(gridRows, gridCols) + 2;
@@ -155,32 +224,18 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
     boardWrapWidth = Math.max(workingBoardSize, totalGridWidth);
     boardWrapHeight = totalGridHeight;
 
-    if (summaryItems.length) {
-      var summaryBlockSize = Math.max(40, Math.floor(approxCellSize * 1.2));
-      var summaryBlockSpacing = Math.floor(summaryBlockSize * 0.1);
-      var summaryAvailWidth = totalGridWidth;
-      var summaryBlocksPerRow = Math.max(1, Math.floor(summaryAvailWidth / (summaryBlockSize + summaryBlockSpacing)));
-      var maxSummaryRows = 3;
-      var summaryRowsNeeded = Math.ceil(summaryItems.length / summaryBlocksPerRow);
-      if (summaryRowsNeeded > maxSummaryRows) {
-        var targetBlocksPerRow = Math.ceil(summaryItems.length / maxSummaryRows);
-        var maxBlockSz = Math.floor(summaryAvailWidth / targetBlocksPerRow - summaryBlockSpacing);
-        if (maxBlockSz >= 40) summaryBlockSize = maxBlockSz;
-        summaryRowsNeeded = maxSummaryRows;
-      }
-      summaryHeight = summaryRowsNeeded * (summaryBlockSize + summaryBlockSpacing);
-    } else {
-      summaryHeight = 0;
-    }
+    summaryHeight = summaryLayout(summaryItems.length, approxCellSize, totalGridWidth, effOuterSize, minimumBlockSize).height;
 
     var vertPad = Math.max(12, Math.floor(boardWrapHeight * 0.02));
     totalWidth = boardWrapWidth;
     totalHeight = vertPad + headerHeight + boardWrapHeight + summaryHeight + vertPad;
+    if (aiGenerated) totalHeight += aiLabelHeight(totalWidth, totalHeight);
     if (totalWidth <= maxCanvasSize && totalHeight <= maxCanvasSize) break;
     workingBoardSize = Math.max(540, Math.floor(workingBoardSize * 0.92));
     if (appName) {
       headerHeight = Math.max(40, Math.floor(workingBoardSize * 0.025));
     }
+    if (unknownCount) headerHeight = Math.max(64, headerHeight);
   }
 
   // 整数格子大小，避免像素偏移
@@ -204,6 +259,8 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
     boardWrapHeight = totalGridHeight;
   }
 
+  const finalSummaryLayout = summaryLayout(summaryItems.length, effectiveCellSize, totalGridWidth, effectiveOuterSize, minimumBlockSize);
+  summaryHeight = finalSummaryLayout.height;
   var gridOffsetX = Math.floor((boardWrapWidth - totalGridWidth) / 2);
   var vertPad = Math.max(12, Math.floor(boardWrapHeight * 0.02));
   var offsetX = gridOffsetX;
@@ -213,6 +270,15 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
 
   totalWidth = boardWrapWidth;
   totalHeight = vertPad + headerHeight + boardWrapHeight + summaryHeight + vertPad;
+  const labelHeight = aiGenerated ? aiLabelHeight(totalWidth, totalHeight) : 0;
+  totalHeight += labelHeight;
+  if (totalWidth > maxCanvasSize || totalHeight > maxCanvasSize || finalSummaryLayout.width > totalGridWidth || effectiveCellSize < minimumCellSize) {
+    const error = new RangeError('Pattern and complete color legend exceed the canvas size limit');
+    error.code = 'PATTERN_CANVAS_LAYOUT_LIMIT';
+    throw error;
+  }
+  var maxGridDim = Math.max(gridRows, gridCols);
+  var densePattern = maxGridDim >= 88 || effectiveCellSize <= 42;
 
   // 白底
   ctx.setFillStyle('#ffffff');
@@ -229,9 +295,16 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
     const titleY = headerHeight / 2;
     ctx.fillText(appName, titleX, titleY);
   }
+  if (unknownCount) {
+    setTextFont(ctx, 12, 600);
+    ctx.setFillStyle('#5D4037');
+    ctx.setTextAlign('left');
+    ctx.fillText('HEX 标记为未匹配颜色，请先核对实体豆色再制作。', offsetX, headerHeight - 10);
+  }
 
   // 1. 外围坐标轴背景（浅蓝）
   ctx.setFillStyle('#E3F2FD');
+  ctx.setFillStyle('#F3F8FC');
   for (let x = 0; x < gridCols; x++) {
     ctx.fillRect(startX + x * effectiveCellSize, offsetY, effectiveCellSize, effectiveOuterSize);
     ctx.fillRect(startX + x * effectiveCellSize, offsetY + effectiveGridHeight + effectiveOuterSize, effectiveCellSize, effectiveOuterSize);
@@ -242,21 +315,33 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
   }
 
   // 2. 主网格（填色 + 网格线）
-  ctx.setStrokeStyle('#999999');
-  ctx.setLineWidth(0.7);
+  ctx.setLineWidth(densePattern ? 0.35 : 0.55);
+  var beadGridStroke = densePattern ? 'rgba(64,64,64,0.045)' : 'rgba(64,64,64,0.09)';
+  var emptyGridStroke = densePattern ? 'rgba(180,190,200,0.055)' : 'rgba(180,190,200,0.10)';
   for (let y = 0; y < gridRows; y++) {
     for (let x = 0; x < gridCols; x++) {
       const colorValue = gridData[y] ? gridData[y][x] : null;
       const color = resolveColor(colorValue);
-      ctx.setFillStyle(color ? `rgb(${color.r},${color.g},${color.b})` : '#ffffff');
       const cellX = startX + x * effectiveCellSize;
       const cellY = startY + y * effectiveCellSize;
-      ctx.fillRect(cellX, cellY, effectiveCellSize, effectiveCellSize);
-      ctx.strokeRect(cellX, cellY, effectiveCellSize, effectiveCellSize);
+      if (color) {
+        ctx.setFillStyle(`rgb(${color.r},${color.g},${color.b})`);
+        ctx.fillRect(cellX, cellY, effectiveCellSize, effectiveCellSize);
+        ctx.setStrokeStyle(beadGridStroke);
+        ctx.strokeRect(cellX, cellY, effectiveCellSize, effectiveCellSize);
+      } else {
+        ctx.setFillStyle('#ffffff');
+        ctx.fillRect(cellX, cellY, effectiveCellSize, effectiveCellSize);
+        if (effectiveCellSize >= 18) {
+          ctx.setStrokeStyle(emptyGridStroke);
+          ctx.strokeRect(cellX, cellY, effectiveCellSize, effectiveCellSize);
+        }
+      }
     }
   }
 
   // 3. 主网格色号文字
+  ctx.setTextAlign('center');
   ctx.setTextAlign('center');
   ctx.setTextBaseline('middle');
   for (let y = 0; y < gridRows; y++) {
@@ -265,20 +350,21 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
       const color = resolveColor(colorValue);
       if (!color) continue;
 
-      const lum = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
-      const textColor = lum > 140 ? 'rgba(0,0,0,0.9)' : 'rgba(255,255,255,0.95)';
-      const text = String(color.id || color.name || '').trim();
+      const textColor = readableCodeColor(color);
+      const materialId = String(color.id || color.name || '').trim();
+      const text = gridLabels.get(materialId) || materialId;
 
-      let fontSize = Math.max(4, Math.floor(effectiveCellSize * 0.45));
-      setTextFont(ctx, fontSize, 700);
+      const fontWeight = 600;
+      let fontSize = Math.max(4, Math.floor(effectiveCellSize * 0.40));
+      setTextFont(ctx, fontSize, fontWeight);
       let textWidth = ctx.measureText(text).width || fontSize * text.length * 0.6;
-      while (textWidth > effectiveCellSize * 0.85 && fontSize > 4) {
+      while (textWidth > effectiveCellSize * 0.74 && fontSize > 4) {
         fontSize--;
-        setTextFont(ctx, fontSize, 700);
+        setTextFont(ctx, fontSize, fontWeight);
         textWidth = ctx.measureText(text).width || fontSize * text.length * 0.6;
       }
 
-      setTextFont(ctx, fontSize, 700);
+      setTextFont(ctx, fontSize, fontWeight);
       ctx.setFillStyle(textColor);
       const centerX = startX + x * effectiveCellSize + effectiveCellSize / 2;
       const centerY = startY + y * effectiveCellSize + effectiveCellSize / 2;
@@ -289,14 +375,21 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
   // 4. 坐标轴数字
   const axisFont = Math.max(8, Math.floor(effectiveCellSize * 0.36));
   setTextFont(ctx, axisFont, 700);
-  ctx.setFillStyle('#5D4037');
+  ctx.setFillStyle(densePattern ? 'rgba(93,64,55,0.46)' : 'rgba(93,64,55,0.58)');
+  const shouldDrawAxisLabel = (index, total) => {
+    if (!densePattern) return true;
+    const number = index + 1;
+    return index === 0 || index === total - 1 || number % 5 === 0;
+  };
   for (let x = 0; x < gridCols; x++) {
+    if (!shouldDrawAxisLabel(x, gridCols)) continue;
     const label = String(x + 1);
     const centerX = startX + x * effectiveCellSize + effectiveCellSize / 2;
     ctx.fillText(label, centerX, offsetY + effectiveOuterSize / 2);
     ctx.fillText(label, centerX, offsetY + effectiveGridHeight + effectiveOuterSize + effectiveOuterSize / 2);
   }
   for (let y = 0; y < gridRows; y++) {
+    if (!shouldDrawAxisLabel(y, gridRows)) continue;
     const label = String(y + 1);
     const centerY = startY + y * effectiveCellSize + effectiveCellSize / 2;
     ctx.fillText(label, offsetX + effectiveOuterSize / 2, centerY);
@@ -308,21 +401,12 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
     const axisBottomY = offsetY + effectiveGridHeight + effectiveOuterSize * 2;
     const summaryTop = axisBottomY + Math.floor(effectiveOuterSize * 0.5);
 
-    let blockSize = Math.floor(effectiveCellSize * 1.2);
-    const minBlockSize = 40;
-    if (blockSize < minBlockSize) blockSize = minBlockSize;
-    const blockSpacing = Math.floor(blockSize * 0.1);
+    const blockSize = finalSummaryLayout.blockSize;
+    const blockSpacing = finalSummaryLayout.spacing;
     const borderRadius = Math.floor(blockSize * 0.1);
     const availableWidth = totalGridWidth;
-    let blocksPerRow = Math.max(1, Math.floor(availableWidth / (blockSize + blockSpacing)));
-    const maxRows = 3;
-    if (summaryItems.length > blocksPerRow * maxRows) {
-      const targetBlocksPerRow = Math.ceil(summaryItems.length / maxRows);
-      const maxBlockSize = Math.floor(availableWidth / targetBlocksPerRow - blockSpacing);
-      if (maxBlockSize >= minBlockSize) blockSize = maxBlockSize;
-      blocksPerRow = targetBlocksPerRow;
-    }
-    const totalBlocksWidth = blocksPerRow * blockSize + (blocksPerRow - 1) * blockSpacing;
+    const blocksPerRow = finalSummaryLayout.columns;
+    const totalBlocksWidth = finalSummaryLayout.width;
     const blocksStartX = offsetX + Math.floor((availableWidth - totalBlocksWidth) / 2);
 
     ctx.setTextAlign('center');
@@ -337,7 +421,7 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
       const w = blockSize;
       const h = blockSize;
 
-      const color = paletteByIndex.find((c) => c.id === item.id) || paletteByIndex.find((c) => c.name === item.id);
+      const color = paletteById.get(item.id);
       if (color) {
         ctx.setFillStyle(`rgb(${color.r},${color.g},${color.b})`);
         ctx.beginPath();
@@ -350,11 +434,13 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
 
         const lum = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
         ctx.setFillStyle(lum > 140 ? 'rgba(0,0,0,0.9)' : 'rgba(255,255,255,0.95)');
-        const fontSize = Math.max(10, Math.floor(blockSize * 0.25));
+        let fontSize = Math.max(10, Math.floor(blockSize * 0.25));
+        const countText = `${gridLabels.get(item.id) !== item.id ? gridLabels.get(item.id) + ' · ' : ''}×${item.count}`;
+        while (fontSize > 10 && Math.max(widthAt(item.id, fontSize), widthAt(countText, fontSize)) > blockSize - 12) fontSize--;
         setTextFont(ctx, fontSize, 700);
         const lineHeight = blockSize / 3;
         ctx.fillText(item.id, bx + blockSize / 2, by + lineHeight);
-        ctx.fillText(`×${item.count}`, bx + blockSize / 2, by + lineHeight * 2);
+        ctx.fillText(countText, bx + blockSize / 2, by + lineHeight * 2);
       } else {
         ctx.setFillStyle('#E0E0E0');
         ctx.beginPath();
@@ -365,8 +451,9 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
         ctx.closePath();
         ctx.fill();
         ctx.setFillStyle('#5D4037');
-        setTextFont(ctx, Math.max(10, Math.floor(blockSize * 0.2)), 700);
-        ctx.fillText(`${item.id}×${item.count}`, bx + blockSize / 2, by + blockSize / 2);
+        setTextFont(ctx, 10, 700);
+        ctx.fillText(item.id, bx + blockSize / 2, by + blockSize / 3);
+        ctx.fillText(`${gridLabels.get(item.id) !== item.id ? gridLabels.get(item.id) + ' · ' : ''}×${item.count}`, bx + blockSize / 2, by + blockSize * 2 / 3);
       }
     });
   }
@@ -433,9 +520,12 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
     });
   }
 
+  if (aiGenerated) drawAiExportLabel(ctx, totalWidth, totalHeight, labelHeight);
+
   return {
     totalWidth,
     totalHeight,
+    labelHeight,
     axisPad,
     startX,
     startY,
@@ -447,10 +537,12 @@ function drawPatternWithAxes(ctx, gridData, colorPalette, gridSize, boardSize, o
     offsetY,
     summaryLen: summaryItems.length,
     summaryHeight,
+    summaryRows: finalSummaryLayout.rows,
+    summaryColumns: finalSummaryLayout.columns,
     boardWrapWidth,
     boardWrapHeight,
     headerHeight,
   };
 }
 
-module.exports = { drawPatternWithAxes };
+module.exports = { drawPatternWithAxes, buildGridColorLabels, isUnmatchedColorId };

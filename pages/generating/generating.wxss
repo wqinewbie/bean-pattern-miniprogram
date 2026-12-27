@@ -259,3 +259,16 @@
 .btn-icon {
   font-size: 32rpx;
 }
+@import "../../styles/temp-ai-beta.wxss";
+
+
+.beta-page { min-height:100vh; box-sizing:border-box; background:var(--bp-bg,#fff9ef); color:var(--bp-text,#3f3329); padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+.beta-title { font-size:24px; line-height:1.4; }
+.beta-page-intro { margin:8px 0 20px; color:var(--bp-muted,#756557); }
+.beta-card { border-radius:16px; border:1px solid var(--bp-line,#e7dccd); background:#fff; box-shadow:none; }
+.beta-heading { font-size:18px; line-height:1.5; }
+.beta-copy { font-size:15px; line-height:1.65; }
+.beta-small { font-size:13px; line-height:1.65; color:var(--bp-muted,#756557); }
+.beta-button { min-height:44px; font-size:15px; line-height:1.5; padding:12px; border-radius:12px; color:var(--bp-text,#3f3329); background:#fff; }
+.beta-button-primary { background:var(--bp-accent,#9a481e); color:#fff; }
+.beta-error { font-size:14px; line-height:1.6; }

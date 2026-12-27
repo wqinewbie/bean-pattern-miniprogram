@@ -8,7 +8,7 @@ Component({
     showBack: { type: Boolean, value: true },
     bgColor:  { type: String, value: '#FFF9ED' },
     titleColor: { type: String, value: '#5D4037' },
-    subtitleColor: { type: String, value: '#A1887F' },
+    subtitleColor: { type: String, value: '#756557' },
     backIcon: { type: String, value: '/assets/icons/lucide-arrow-left-brown.svg' }
   },
   data: {
@@ -24,8 +24,8 @@ Component({
 
       if (menuButton) {
         const menuCenter = menuButton.top + menuButton.height / 2;
-        const navHeight = 32;
-        const top = menuCenter - navHeight / 2;
+        const navHeight = 44;
+        const top = Math.max(statusBarHeight, menuCenter - navHeight / 2);
         const safeRightInset = Math.max(0, (windowInfo.windowWidth || 0) - menuButton.left + 8);
         this.setData({ navTop: top, safeRightInset });
       } else {

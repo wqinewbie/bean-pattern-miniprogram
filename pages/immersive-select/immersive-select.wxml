@@ -14,9 +14,9 @@
         <view class="header-icon-wrap">
           <text class="header-icon">✨</text>
         </view>
-        <text class="header-title">沉浸式拼豆</text>
+        <text class="header-title">选择拼豆图纸</text>
       </view>
-      <text class="header-subtitle">从图纸箱选择一张图纸 ({{patterns.length}}/{{total}})</text>
+      <text class="header-subtitle">选一张已保存的图纸，开始或继续拼豆</text>
     </view>
   </view>
 
@@ -28,19 +28,29 @@
       <text class="loading-text">正在加载...</text>
     </view>
 
+    <view wx:elif="{{!loggedIn}}" class="empty-state">
+      <text class="empty-title">登录后继续拼豆</text>
+      <text class="empty-subtitle">查看自己的图纸和已保存的拼豆进度。</text>
+      <button class="bp-primary" bindtap="onLogin">微信登录</button>
+    </view>
+    <view wx:elif="{{loadError && !patterns.length}}" class="empty-state">
+      <text class="empty-title">暂时没有加载成功</text>
+      <text class="empty-subtitle">{{loadError}}</text>
+      <button class="bp-primary" bindtap="onRetry">重新加载</button>
+    </view>
     <!-- 空状态 -->
     <view wx:elif="{{patterns.length === 0}}" class="empty-state">
       <view class="empty-icon-wrap">
         <text class="empty-icon">📦</text>
       </view>
-      <text class="empty-title">图纸箱空空如也</text>
-      <text class="empty-subtitle">请先生成图纸，然后将图纸保存到图纸箱中</text>
+      <text class="empty-title">还没有保存的图纸</text>
+      <text class="empty-subtitle">先制作并保存到我的图纸，再来开始拼豆。</text>
       <view class="empty-actions">
         <view class="empty-btn empty-btn--primary" bindtap="onGoConvert">
           <text>图片转图纸</text>
         </view>
         <view class="empty-btn empty-btn--secondary" bindtap="onGoAI">
-          <text>AI一键生成</text>
+          <text>{{toolsOnlyRelease ? 'AI 生成 · 尚未开放' : 'AI 生成'}}</text>
         </view>
         <view class="empty-btn empty-btn--tertiary" bindtap="onGoDraw">
           <text>空白画板创作</text>
@@ -81,6 +91,7 @@
       </view>
     </view>
 
+    <button wx:if="{{loadError && patterns.length}}" class="bp-secondary" bindtap="onRetry">{{loadError}}</button>
     <!-- 底部状态 -->
     <view wx:if="{{!loading && patterns.length > 0}}" class="footer-state">
       <view wx:if="{{loadingMore}}" class="footer-loading">

@@ -1,185 +1,45 @@
-/* convert.wxss */
-.convert-page {
-  min-height: 100vh;
-  background: #FFF9ED;
-  display: flex;
-  flex-direction: column;
-  padding: 0 40rpx;
-  box-sizing: border-box;
-}
+@import "../ai-generate/ai-generate.wxss";
 
-.convert-header {
-  display: flex;
-  align-items: center;
-  gap: 16rpx;
-  margin-top: 16rpx;
-  margin-bottom: 64rpx;
-}
+/* Keep native page scrolling at zero: its retained offset can displace Canvas2D
+   on the next page. Form controls still scroll inside this viewport. */
+.workbench-scroll { height: 100vh; width: 100%; box-sizing: border-box; }
 
-.header-icon-card {
-  width: 80rpx;
-  height: 80rpx;
-  background: #FF6B6B;
-  border-radius: 32rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 8rpx 30rpx rgba(255, 107, 107, 0.3);
-  border-bottom: 8rpx solid #E55A5A;
-  transform: rotate(-6deg);
-  flex-shrink: 0;
-  box-sizing: border-box;
-}
-
-.header-icon-img {
-  width: 54rpx;
-  height: 54rpx;
-}
-
-.header-texts {
-  display: flex;
-  flex-direction: column;
-  gap: 4rpx;
-  min-width: 0;
-}
-
-.header-title {
-  font-size: 44rpx;
-  line-height: 1.2;
-  font-weight: 800;
-  color: #5D4037;
-  letter-spacing: 1rpx;
-}
-
-.header-sub {
-  font-size: 24rpx;
-  line-height: 1.4;
-  color: #A1887F;
-  font-weight: 700;
-}
-
-.convert-body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding-bottom: 160rpx;
-}
-
-.upload-card {
-  width: 600rpx;
-  height: 600rpx;
-  background: #ffffff;
-  border-radius: 96rpx;
-  border: 8rpx solid #FFE5E5;
-  box-shadow: 0 16rpx 60rpx rgba(255, 107, 107, 0.15);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 48rpx;
-  position: relative;
-  overflow: hidden;
-  box-sizing: border-box;
-  transition: transform 0.3s ease, border-color 0.3s ease;
-}
-
-.upload-card:active {
-  transform: scale(0.95);
-  border-color: #FFB7B7;
-}
-
-.deco {
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-  opacity: 0.5;
-}
-
-.deco-tr {
-  width: 256rpx;
-  height: 256rpx;
-  background: #FFF4DC;
-  top: -80rpx;
-  right: -80rpx;
-}
-
-.deco-bl {
-  width: 192rpx;
-  height: 192rpx;
-  background: #E8F5E9;
-  bottom: -80rpx;
-  left: -80rpx;
-}
-
-.upload-icon-wrap {
-  width: 192rpx;
-  height: 192rpx;
-  background: #FFF0F0;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: inset 0 4rpx 16rpx rgba(255, 107, 107, 0.1);
-  position: relative;
-  z-index: 1;
-}
-
-.upload-icon {
-  font-size: 88rpx;
-  line-height: 1;
-  color: #FF6B6B;
-}
-
-.upload-texts {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16rpx;
-  position: relative;
-  z-index: 1;
-}
-
-.upload-title {
-  font-size: 40rpx;
-  line-height: 1.25;
-  font-weight: 800;
-  color: #5D4037;
-}
-
-.upload-sub {
-  font-size: 26rpx;
-  line-height: 1.4;
-  color: #A1887F;
-  font-weight: 500;
-}
-
-.info-card {
-  width: 600rpx;
-  margin-top: 80rpx;
-  background: #FFF4DC;
-  border: 4rpx solid #FFEBB5;
-  border-radius: 32rpx;
-  padding: 24rpx 32rpx;
-  display: flex;
-  align-items: flex-start;
-  gap: 24rpx;
-  box-sizing: border-box;
-}
-
-.info-icon {
-  font-size: 36rpx;
-  line-height: 1;
-  color: #FF9800;
-  font-weight: 800;
-  flex-shrink: 0;
-  margin-top: 4rpx;
-}
-
-.info-text {
-  font-size: 24rpx;
-  line-height: 1.625;
-  color: #8C6B4B;
-  font-weight: 500;
+/* One responsive workbench. The bottom action sits above the actual custom tab. */
+.flow-generate { box-sizing: border-box; min-height: 100vh; padding: 24px 20px calc(174px + env(safe-area-inset-bottom)); }
+.flow-generate .beta-title { font-size: 24px; line-height: 1.35; }
+.flow-generate .beta-heading { font-size: 17px; line-height: 1.5; }
+.flow-generate .beta-small { display: block; color: #756359; font-size: 12px; line-height: 1.65; }
+.flow-generate .flow-mode { min-height: 44px; padding: 12px 8px; color: #756359; font-size: 15px; line-height: 1.4; }
+.flow-generate .flow-mode-active { color: #793087; background: #f4e8f5; }
+.flow-generate .flow-intro { min-height: 42px; margin: 14px 2px; color: #756359; font-size: 14px; line-height: 1.5; }
+.flow-generate .beta-card { margin: 16px 0; padding: 16px; border: 1px solid #ebdfcc; border-radius: 20px; box-shadow: none; }
+.flow-generate .beta-image { width: 100%; height: 208px; max-height: 30vh; border-radius: 12px; }
+.flow-generate .flow-empty-image { height: 182px; margin: 0 0 12px; padding: 12px; box-sizing: border-box; border-width: 1px; }
+.flow-generate .flow-empty-title { font-size: 17px; }
+.flow-generate .flow-text-action, .flow-generate .flow-text-button { min-height: 44px; font-size: 13px; color: #793087; }
+.flow-generate .flow-image-actions { padding: 4px 0; gap: 24px; }
+.flow-generate .flow-primary-bar { bottom: calc(61px + env(safe-area-inset-bottom)); padding: 12px 20px; border-top: 1px solid #ebdfcc; z-index: 30; }
+.flow-generate .beta-button-primary { min-height: 48px; padding: 13px 10px; font-size: 16px; line-height: 1.4; box-shadow: none; background: #ffd36c; color: #55382d; border-radius: 24px; }
+.flow-generate .flow-inline-error { align-items: center; font-size: 14px; line-height: 1.6; color: #a43737; }
+.flow-generate .beta-error { color: #a43737; font-size: 14px; line-height: 1.6; }
+.flow-generate .flow-processing-note { text-align: left; }
+.flow-generate .flow-preview-note { display: block; padding: 2px 4px 12px; text-align: left; }
+.workbench-setting { margin-top: 18px; }
+.workbench-label { display: block; margin-bottom: 8px; color: #5d4037; font-size: 14px; font-weight: 600; line-height: 1.5; }
+.workbench-label .beta-small { display: inline; font-weight: 400; margin-left: 8px; }
+.workbench-input { min-height: 44px; height: 44px; padding: 0 12px; box-sizing: border-box; border: 1px solid #ded2bd; border-radius: 12px; background: #fffcf6; font-size: 14px; }
+.workbench-setting-inline { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.workbench-setting-inline .workbench-label { margin-bottom: 2px; }
+.workbench-toggle { flex-shrink: 0; margin: 0; min-width: 80px; min-height: 44px; padding: 10px 14px; font-size: 14px; line-height: 24px; background: #f2ede5; color: #645146; border-radius: 22px; }
+.workbench-toggle-on { background: #fff0c4; color: #6b4c15; }
+.workbench-board-entry { width: 100%; min-height: 48px; display: flex; align-items: center; justify-content: space-between; margin-top: 12px; padding: 12px 16px; line-height: 1.5; background: #fff; color: #5d4037; border: 1px solid #ebdfcc; border-radius: 16px; font-size: 14px; text-align: left; }
+.adjust-back-btn { min-width: 44px; min-height: 44px; }
+.adjust-modal--beta .adjust-hint-text { font-size: 14px; line-height: 1.6; }
+@media (max-width: 340px) { .flow-generate { padding-left: 16px; padding-right: 16px; } .flow-heading-row { gap: 8px; } }
+@media (max-height: 650px) {
+  .flow-generate .flow-intro { min-height: 0; margin: 10px 2px; }
+  .flow-generate .beta-card { margin: 12px 0; padding: 12px; }
+  .flow-generate .beta-image { max-height: 24vh; }
+  .flow-generate .flow-empty-image { height: 144px; }
+  .flow-generate .flow-mode-switch { margin-top: 12px; }
 }

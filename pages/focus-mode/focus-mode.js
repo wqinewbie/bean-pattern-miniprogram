@@ -3,15 +3,46 @@ const request = require('../../utils/request');
 const { drawImmersiveBase, drawImmersiveText, drawImmersiveGridLines, getTextColor } = require('../../utils/canvas2d/renderers/immersiveRenderer');
 const { getScheduler } = require('../../utils/canvas2d/renderScheduler');
 const storage = require('../../utils/storage');
+const { withMaterialRgb } = require('../../utils/material-color');
 const analytics = require('../../utils/analytics');
+const saveProtocol = require('../../utils/save-protocol');
+const accountIdentity = require('../../utils/account-identity');
+const progressRecovery = require('../../utils/focus-progress-recovery');
+
+const CHANGED_FOCUS_DRAWING = '图纸已更新，请返回核对最新画稿后再开始拼豆';
+const INVALID_FOCUS_COLOR = '图纸材料颜色不完整，请返回核对图纸';
+const INCONSISTENT_FOCUS_GRID = '图纸尺寸与网格不一致，请返回重新打开图纸';
+
+function focusRgb(cell) {
+  const color = withMaterialRgb(cell);
+  const channels = [color.r, color.g, color.b].map(value =>
+    typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN);
+  if (!channels.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    throw new Error(INVALID_FOCUS_COLOR);
+  }
+  const [r, g, b] = channels;
+  return { r, g, b };
+}
 
 const PINCH_PREVIEW_RENDER_INTERVAL_MS = 96;
 const PINCH_PREVIEW_SCALE_DELTA = 0.08;
 const EDGE_BACK_GESTURE_WIDTH = 24;
+const READABLE_FOCUS_CELL_PX = 24;
 
 Page({
   data: {
     gridSize: 32,
+    gridWidth: 32,
+    gridHeight: 32,
+    canvasWidth: 320,
+    canvasHeight: 320,
+    boardCanvasWidth: 320,
+    boardCanvasHeight: 320,
+    canvasError: '',
+    loadError: '',
+    focusStartError: '',
+    focusProgressError: '',
+    progressSaving: false,
     canvasSize: 320,
     displayWidth: 320,
     displayHeight: 320,
@@ -32,7 +63,6 @@ Page({
     loading: true,
     panelExpanded: false,
     panelHeight: 360,
-    gridPaddingBottom: 400,
   },
   _canvas: null,
   _ctx: null,
@@ -45,7 +75,6 @@ Page({
   _gridDpr: 1,
   _hRun: [],
   _vRun: [],
-  _longPressTimer: null,
   
   // 视口
   _viewScale: 1,
@@ -88,6 +117,24 @@ Page({
   _edgeBackGesture: false,
 
   onLoad(options) {
+    this._destroyed = false;
+    this._focusVisible = true;
+    this._focusInteractionEpoch = 0;
+    this._resetModalPending = false;
+    this._verifiedFocusBoxId = null;
+    this._displayedDrawingRevision = null;
+    this._focusStartRecorded = false;
+    this._focusStartInFlight = false;
+    this._focusOwner = storage.get(storage.KEYS.SESSION_ID, '');
+    this._focusRequest = request.forOwner(this._focusOwner, () => this._focusCurrent());
+    // A queued save may finish after this page closes, but never under another account.
+    this._progressRequest = request.forOwner(this._focusOwner, () => this._progressOwnerCurrent());
+    this._pendingProgress = null;
+    this._dispatchedProgress = null;
+    this._progressWriteToken = null;
+    this._progressSavePromise = null;
+    this._acknowledgedProgress = '';
+    this._backPending = false;
     const info = wx.getSystemInfoSync();
     this._rpxToPx = info.windowWidth / 750;
     this._windowWidth = info.windowWidth;
@@ -101,10 +148,10 @@ Page({
     let navBarHeight;
     if (menuButton) {
       const menuCenter = menuButton.top + menuButton.height / 2;
-      const navTop = menuCenter - 16;
-      navBarHeight = navTop + 42;
+      const navTop = Math.max(statusBarHeight, menuCenter - 22);
+      navBarHeight = navTop + 44 + 8;
     } else {
-      navBarHeight = statusBarHeight + 50;
+      navBarHeight = statusBarHeight + 8 + 44 + 8;
     }
 
     // 底部安全区（iPhone X+ 的 Home Indicator）
@@ -116,42 +163,89 @@ Page({
     // 底部面板高度：紧凑态 rpx → px，并限制不超过屏幕 55%
     const maxPanelRpx = Math.floor(info.windowHeight * 0.55 / this._rpxToPx);
     const compactPanelRpx = Math.min(this._getCompactPanelHeight(), maxPanelRpx);
-    const compactPanelPx = compactPanelRpx * this._rpxToPx;
+    this._compactPanelRpx = compactPanelRpx;
+    this._navBarHeight = navBarHeight;
+    this._safeAreaBottom = safeAreaBottom;
 
     // 可视区域 = 窗口高度 - 导航栏 - 底部面板（含安全区）
-    const topReserve = navBarHeight;
-    const bottomReserve = compactPanelPx + safeAreaBottom;
     const displayWidth = Math.floor(info.windowWidth - 32);
-    const displayHeight = Math.floor(Math.max(220, info.windowHeight - topReserve - bottomReserve));
+    const displayHeight = this._panelViewportHeight(compactPanelRpx);
 
     // 画布内容（网格）最大尺寸
-    const maxByHeight = Math.max(220, info.windowHeight - topReserve - bottomReserve - 16);
-    const maxSize = Math.min(info.windowWidth - 48, maxByHeight, 600);
+    const maxSize = Math.max(1, Math.min(info.windowWidth - 48, displayHeight - 16, 600));
     const canvasSize = Math.floor(maxSize);
-
-    // grid-preview 底部留白，确保 canvas 在面板上方可见区域内居中
-    const gridPaddingBottom = Math.ceil((compactPanelPx + safeAreaBottom) / this._rpxToPx);
 
     this.setData({
       canvasSize,
       displayWidth,
       displayHeight,
       boardCanvasSize: canvasSize,
-      panelHeight: compactPanelRpx,
-      gridPaddingBottom
+      panelHeight: compactPanelRpx
     });
 
     // 加载数据
     this._loadData(options);
   },
 
-  onUnload() {
-    this._destroyed = true;
-    this._saveProgress();
-    if (this._longPressTimer) {
-      clearTimeout(this._longPressTimer);
-      this._longPressTimer = null;
+  onReady() { return this._ensureCanvasReady(); },
+  onShow() {
+    this._focusVisible = true;
+    if (!this._focusCurrent()) {
+      this._gridData = []; this._boxId = null; this._verifiedFocusBoxId = null;
+      this._pendingProgress = null;
+      this._dispatchedProgress = null;
+      this.setData({ gridData: [], palette: [], completedMap: {}, rowList: [], colList: [], remainingByColor: {}, focusStartError: '', focusProgressError: '', progressSaving: false,
+        loading: false, loadError: '登录状态已变化，请返回重新进入图纸', canvasError: '' });
+      [this._ctx, this._textCtx, this._gridCtx].forEach(ctx => {
+        if (!ctx) return;
+        ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, 4096, 4096); ctx.restore();
+      });
+    } else {
+      if (this._verifiedFocusBoxId) this._recordFocusStart();
+      if (this._pendingProgress) this._flushProgress();
     }
+  },
+  onHide() {
+    this._focusVisible = false;
+    ++this._focusInteractionEpoch;
+    this._resetModalPending = false;
+    if (this._pendingProgress) this._flushProgress();
+  },
+  _focusCurrent() { return !this._destroyed && !!this._focusOwner && this._focusOwner === storage.get(storage.KEYS.SESSION_ID, ''); },
+  _focusInteractive() { return this._focusCurrent() && this._focusVisible !== false; },
+  _progressOwnerCurrent() { return !!this._focusOwner && this._focusOwner === storage.get(storage.KEYS.SESSION_ID, '')
+    && progressRecovery.sameIdentity(this._progressIdentity, accountIdentity.current()); },
+  async _ensureCanvasReady() {
+    if (!this._focusCurrent() || this.data.loadError || this._focusCanvasInitializing) return false;
+    this._focusCanvasInitializing = true;
+    this.setData({ canvasError: '' });
+    let timer;
+    try {
+      const init = Promise.all(['#immersiveCanvas', '#immersiveTextCanvas', '#immersiveGridCanvas'].map(id => {
+        const component = this.selectComponent(id);
+        if (!component || typeof component.init !== 'function') throw new Error('CANVAS_UNAVAILABLE');
+        return component.init();
+      }));
+      await Promise.race([init, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('CANVAS_TIMEOUT')), 15000); })]);
+      if (!this._focusCurrent() || this.data.loadError) return false;
+      this._refreshCanvasContexts();
+      if (!this._ctx || !this._textCtx || !this._gridCtx) throw new Error('CANVAS_NOT_READY');
+      this.setData({ canvasReady: true, textCanvasReady: true, gridCanvasReady: true, canvasError: '' });
+      this._measureContainerRect(() => { if (this._focusCurrent()) this._resizeCanvasToBoardSize(true); });
+      return true;
+    } catch (_) {
+      if (this._focusCurrent() && !this.data.loadError) this.setData({ canvasError: '画布未能显示，点此重试' });
+      return false;
+    } finally { clearTimeout(timer); this._focusCanvasInitializing = false; }
+  },
+  onRetryCanvas() { return this._ensureCanvasReady(); },
+
+  onUnload() {
+    this._saveProgress();
+    this._destroyed = true;
+    this._focusVisible = false;
+    ++this._focusInteractionEpoch;
+    this._resetModalPending = false;
     if (this._renderResizeTimer) {
       clearTimeout(this._renderResizeTimer);
       this._renderResizeTimer = null;
@@ -160,17 +254,25 @@ Page({
   },
 
   // ========== 数据加载 ==========
+  _showLoadFailure(title, epoch = this._focusInteractionEpoch) {
+    if (!this._focusCurrent()) return;
+    this.setData({ loading: false, loadError: [INVALID_FOCUS_COLOR, CHANGED_FOCUS_DRAWING, INCONSISTENT_FOCUS_GRID].includes(title) ? title : '图纸未能加载，点此返回后重试' });
+    if (!this._focusInteractive() || epoch !== this._focusInteractionEpoch) return;
+    wx.showToast({ title, icon: 'none' });
+    // Let the user leave explicitly; a failed load must never pop a later route.
+  },
+
   _loadData(options) {
     const storageKey = options.storageKey;
-    const boxId = options.boxId ? parseInt(options.boxId, 10) : null;
+    const candidateId = options.boxId == null ? '' : String(options.boxId);
+    const boxId = require('../../utils/save-protocol').decimal(candidateId, false) ? candidateId : null;
 
     if (storageKey) {
       this._loadFromStorage(storageKey);
     } else if (boxId) {
-      this._loadFromBoxId(boxId);
+      this._loadFromBoxId(boxId, options.expectedDrawingRevision);
     } else {
-      wx.showToast({ title: '数据加载失败', icon: 'none' });
-      setTimeout(() => wx.navigateBack(), 1500);
+      this._showLoadFailure('数据加载失败');
     }
   },
 
@@ -182,32 +284,76 @@ Page({
       this._initWithData(data);
     } catch (e) {
       console.error('加载数据失败:', e);
-      wx.showToast({ title: '数据加载失败', icon: 'none' });
-      setTimeout(() => wx.navigateBack(), 1500);
+      this._showLoadFailure(e && e.message === INVALID_FOCUS_COLOR ? INVALID_FOCUS_COLOR : '数据加载失败');
     }
   },
 
-  _loadFromBoxId(boxId) {
-    request.get('/box/detail/' + boxId)
+  _loadFromBoxId(boxId, expectedDrawingRevision) {
+    const epoch = this._focusInteractionEpoch;
+    return this._focusRequest.get('/box/detail/' + boxId)
       .then((box) => {
-        if (!box) throw new Error('图纸不存在');
+        if (!this._focusCurrent()) return;
+        if (!box || !require('../../utils/save-protocol').wireId(box.id) || String(box.id) !== String(boxId)) throw new Error('图纸不存在');
         
+        if (expectedDrawingRevision !== undefined && (!saveProtocol.decimal(expectedDrawingRevision, true)
+            || box.drawingRevision !== expectedDrawingRevision)) {
+          this._showLoadFailure(CHANGED_FOCUS_DRAWING, epoch);
+          return;
+        }
+        const mappedPixelData = this._parseMappedData(box.mappedPixelData);
+        if (!require('../../utils/pattern-edit-guard').matchesSavedExperienceGrid(box, mappedPixelData)) {
+          this._showLoadFailure(INCONSISTENT_FOCUS_GRID, epoch);
+          return;
+        }
+        const progressWriteToken = saveProtocol.writeToken(box.progressWriteToken);
         const data = {
           gridSize: box.gridSize || 32,
-          mappedPixelData: this._parseMappedData(box.mappedPixelData),
-          colorStats: this._buildColorStats(box),
+          mappedPixelData,
           completedMap: this._parseProgress(box.focusProgress),
-          boxId: box.id
+          boxId: box.id,
+          drawingRevision: typeof box.drawingRevision === 'string' ? box.drawingRevision : null,
+          progressWriteToken
         };
         
-        this._confirmRestoreProgress(data);
+        // Loading a saved pattern restores its actual progress. Explicit reset stays in onResetAll.
+        const recovered = this._openProgressRecovery(data);
+        const restored = recovered && (recovered.waiting || recovered.dispatched.snapshot);
+        this._confirmRestoreProgress(recovered ? {
+          ...recovered.view, progressWriteToken: recovered.progressWriteToken,
+          completedMap: this._parseProgress(restored.focusProgress)
+        } : data);
+        if (recovered) {
+          this._pendingProgress = recovered.waiting;
+          this._dispatchedProgress = recovered.dispatched;
+          this._acknowledgedProgress = recovered.acknowledgedProgress;
+          this.setData({ focusProgressError: '已恢复本机未确认的进度和原图版本，点此按原请求重试；不会采用新版本覆盖。' });
+        } else if (this._progressRecoveryBlocked) this._showProgressFailure(this._progressRecoveryBlocked);
+        if (!this._focusCurrent() || String(this._boxId) !== String(boxId)) return;
+        this._verifiedFocusBoxId = boxId;
+        return this._recordFocusStart();
       })
       .catch((err) => {
-        console.error('加载图纸失败:', err);
-        wx.showToast({ title: '加载失败', icon: 'none' });
-        setTimeout(() => wx.navigateBack(), 1500);
+        this._showLoadFailure(err && err.message === INVALID_FOCUS_COLOR ? INVALID_FOCUS_COLOR : '加载失败', epoch);
       });
   },
+
+  async _recordFocusStart() {
+    const boxId = this._verifiedFocusBoxId;
+    if (!this._focusCurrent() || !boxId || String(this._boxId) !== String(boxId) || this._focusStartRecorded || this._focusStartInFlight) return;
+    this._focusStartInFlight = true;
+    this.setData({ focusStartError: '' });
+    try {
+      const body = { boxId };
+      if (this._displayedDrawingRevision !== null) body.expectedDrawingRevision = this._displayedDrawingRevision;
+      await this._focusRequest.post('/box/focus-start', body);
+      if (!this._focusCurrent() || this._verifiedFocusBoxId !== boxId) return;
+      this._focusStartRecorded = true;
+    } catch (_) {
+      if (this._focusCurrent() && this._verifiedFocusBoxId === boxId)
+        this.setData({ focusStartError: '开始状态未保存，点此重试；当前图纸和进度已保留' });
+    } finally { this._focusStartInFlight = false; }
+  },
+  onRetryFocusStart() { return this._recordFocusStart(); },
 
   _parseMappedData(data) {
     if (!data) return [];
@@ -221,32 +367,6 @@ Page({
     return data;
   },
 
-  _buildColorStats(box) {
-    const mappedData = this._parseMappedData(box.mappedPixelData);
-    const stats = new Map();
-    
-    mappedData.forEach((row) => {
-      (row || []).forEach((cell) => {
-        if (!cell || cell.isExternal) return;
-        const key = cell.id;
-        if (!stats.has(key)) {
-          stats.set(key, {
-            id: cell.id,
-            name: cell.name || cell.id,
-            r: Number(cell.r),
-            g: Number(cell.g),
-            b: Number(cell.b),
-            hex: cell.hex || '',
-            count: 0
-          });
-        }
-        stats.get(key).count += 1;
-      });
-    });
-    
-    return Array.from(stats.values()).sort((a, b) => b.count - a.count);
-  },
-
   _parseProgress(progressData) {
     if (!progressData) return {};
     try {
@@ -258,24 +378,25 @@ Page({
   },
 
   _initWithData(data) {
-    const gridSize = data.gridSize || 32;
+    if (!this._focusCurrent()) return;
     const mappedData = data.mappedPixelData || [];
-    const colorStats = data.colorStats || [];
+    const gridHeight = mappedData.length, gridWidth = mappedData[0] && mappedData[0].length;
+    if (!gridWidth || !gridHeight || gridWidth > 200 || gridHeight > 200 || !mappedData.every(row => Array.isArray(row) && row.length === gridWidth)) throw new Error('图纸数据无效');
+    const gridSize = Math.max(gridWidth, gridHeight);
+    const materials = new Map();
     const completedMap = data.completedMap || {};
     
     const gridData = [];
-    for (let y = 0; y < gridSize; y++) {
+    for (let y = 0; y < gridHeight; y++) {
       const row = [];
-      for (let x = 0; x < gridSize; x++) {
+      for (let x = 0; x < gridWidth; x++) {
         const cell = mappedData[y] && mappedData[y][x];
         if (cell && !cell.isExternal) {
-          row.push({
-            id: cell.id,
-            r: Number(cell.r),
-            g: Number(cell.g),
-            b: Number(cell.b),
-            textColor: getTextColor(Number(cell.r), Number(cell.g), Number(cell.b))
-          });
+          const { r, g, b } = focusRgb(cell);
+          row.push({ id: cell.id, r, g, b, textColor: getTextColor(r, g, b) });
+          const existing = materials.get(cell.id);
+          if (existing) existing.count++;
+          else materials.set(cell.id, { id: cell.id, name: cell.name || cell.id, r, g, b, hex: cell.hex || '', count: 1 });
         } else {
           row.push(null);
         }
@@ -283,30 +404,55 @@ Page({
       gridData.push(row);
     }
     
+    // Older progress backups may have an intact grid but lost RGB channels in their swatches.
+    const colorStats = Array.isArray(data.colorStats) && data.colorStats.length
+      ? data.colorStats.map(c => {
+        const { r, g, b } = materials.get(c.id) || focusRgb(c);
+        return { ...c, r, g, b };
+      })
+      : Array.from(materials.values()).sort((a, b) => b.count - a.count);
     const palette = colorStats.map(c => ({
       ...c,
       textColor: getTextColor(c.r, c.g, c.b)
     }));
     
     this._gridData = gridData;
+    // Canvas and progress calculations use this logic-only alias. No WXML
+    // binding consumes the cells, so avoid sending the full grid plus progress
+    // across the native view bridge when a 128-cell pattern is restored.
+    this.data.gridData = this._gridData;
     this._boxId = data.boxId || null;
+    // This version belongs to the actual displayed grid, never a later GET.
+    this._displayedDrawingRevision = require('../../utils/save-protocol').decimal(data.drawingRevision, true) ? data.drawingRevision : null;
+    this._progressWriteToken = saveProtocol.writeToken(data.progressWriteToken);
+    this._progressRecoveryView = JSON.parse(JSON.stringify({ boxId: saveProtocol.wireId(data.boxId),
+      drawingRevision: this._displayedDrawingRevision, mappedPixelData: mappedData, colorStats }));
+    this._dispatchedProgress = null;
+    this._pendingProgress = null;
+    this._acknowledgedProgress = JSON.stringify(this._progressSnapshot(completedMap));
 
     // 对齐画布尺寸到格子的整数倍，确保每个格子在物理像素上边缘清晰
     const rawCanvasSize = this.data.canvasSize;
     const snappedCanvasSize = Math.max(gridSize, Math.floor(rawCanvasSize / gridSize) * gridSize);
     const cellSize = snappedCanvasSize / gridSize;
+    // Large patterns need more magnification to read counts; the material grid stays unchanged.
+    this._maxScale = Math.max(3, READABLE_FOCUS_CELL_PX / cellSize);
     const boardInset = cellSize;
     const boardCanvasSize = snappedCanvasSize + boardInset * 2;
+    const canvasWidth = gridWidth * cellSize, canvasHeight = gridHeight * cellSize;
+    const boardCanvasWidth = canvasWidth + boardInset * 2, boardCanvasHeight = canvasHeight + boardInset * 2;
 
     // 初始居中：将网格内容放在全屏展示区域中央
-    this._viewScale = 1;
-    this._viewOffsetX = (this.data.displayWidth - boardCanvasSize) / 2;
-    this._viewOffsetY = (this.data.displayHeight - boardCanvasSize) / 2;
+    this._minScale = Math.min(1, this.data.displayWidth / boardCanvasWidth, this.data.displayHeight / boardCanvasHeight);
+    this._viewScale = this._minScale;
+    this._viewOffsetX = (this.data.displayWidth - boardCanvasWidth * this._viewScale) / 2;
+    this._viewOffsetY = (this.data.displayHeight - boardCanvasHeight * this._viewScale) / 2;
 
     this.setData({
       gridSize,
+      loadError: '',
+      gridWidth, gridHeight, canvasWidth, canvasHeight, boardCanvasWidth, boardCanvasHeight,
       canvasSize: snappedCanvasSize,
-      gridData,
       palette,
       completedMap,
       highlightId: '',
@@ -360,6 +506,7 @@ Page({
   },
 
   _tryCompleteCanvasInit() {
+    if (!this._focusCurrent()) return;
     if (!this._ctx || !this._textCtx || !this._gridCtx || this.data.canvasReady) return;
     this.setData({ canvasReady: true }, () => {
       this._measureContainerRect(() => {
@@ -373,14 +520,15 @@ Page({
   },
 
   onCanvasError(e) {
-    console.error('Canvas 2D Error:', e.detail);
+    if (this._focusCurrent()) this.setData({ canvasError: '画布未能显示，点此重试' });
   },
 
   _renderCanvas() {
+    if (!this._focusCurrent()) return;
     if (!this._ctx || !this._textCtx || !this._gridCtx || !this.data.canvasReady) return;
     if (!this.data.gridData || this.data.gridData.length === 0) return;
 
-    const { canvasSize, gridSize, gridData, highlightId, completedMap, contrast, tab, boardInset,
+    const { canvasWidth, canvasHeight, gridWidth, gridHeight, gridSize, gridData, highlightId, completedMap, contrast, tab, boardInset,
             displayWidth, displayHeight } = this.data;
 
     let mode = 'colorId';
@@ -404,9 +552,10 @@ Page({
     this._ctx.save();
     this._ctx.setTransform(this._dpr * vs, 0, 0, this._dpr * vs, ox * this._dpr, oy * this._dpr);
     drawImmersiveBase(this._ctx, {
-      width: canvasSize, height: canvasSize, gridSize, gridData,
+      width: canvasWidth, height: canvasHeight, gridWidth, gridHeight, gridSize, gridData,
       highlightId, completedMap, contrast,
-      boardInset: boardInset || 0
+      boardInset: boardInset || 0,
+      viewScale: vs
     });
     this._ctx.restore();
 
@@ -414,8 +563,9 @@ Page({
     this._gridCtx.save();
     this._gridCtx.setTransform(this._gridDpr * vs, 0, 0, this._gridDpr * vs, ox * this._gridDpr, oy * this._gridDpr);
     drawImmersiveGridLines(this._gridCtx, {
-      width: canvasSize, height: canvasSize, gridSize,
-      boardInset: boardInset || 0, gridData
+      width: canvasWidth, height: canvasHeight, gridWidth, gridHeight, gridSize,
+      boardInset: boardInset || 0, gridData,
+      viewScale: vs
     });
     this._gridCtx.restore();
 
@@ -423,7 +573,7 @@ Page({
     this._textCtx.save();
     this._textCtx.setTransform(this._textDpr * vs, 0, 0, this._textDpr * vs, ox * this._textDpr, oy * this._textDpr);
     drawImmersiveText(this._textCtx, {
-      width: canvasSize, height: canvasSize, gridSize, gridData,
+      width: canvasWidth, height: canvasHeight, gridWidth, gridHeight, gridSize, gridData,
       highlightId, completedMap, mode,
       hRun: this._hRun, vRun: this._vRun,
       boardInset: boardInset || 0,
@@ -433,26 +583,7 @@ Page({
   },
 
   _confirmRestoreProgress(data) {
-    const completedMap = data && data.completedMap ? data.completedMap : {};
-    if (!completedMap || Object.keys(completedMap).length === 0) {
-      this._initWithData(data);
-      return;
-    }
-    wx.showModal({
-      title: '恢复进度',
-      content: '检测到上次拼豆进度，是否恢复？',
-      confirmText: '恢复',
-      cancelText: '重新开始',
-      success: (res) => {
-        this._initWithData({
-          ...data,
-          completedMap: res.confirm ? completedMap : {}
-        });
-      },
-      fail: () => {
-        this._initWithData(data);
-      }
-    });
+    this._initWithData(data);
   },
 
   _forEachCanvasComponent(fn) {
@@ -574,9 +705,9 @@ Page({
 
   // ========== 计算横竖计数 ==========
   _calcRuns() {
-    const { gridSize, highlightId, gridData } = this.data;
-    const h = Array.from({ length: gridSize }, () => Array(gridSize).fill(0));
-    const v = Array.from({ length: gridSize }, () => Array(gridSize).fill(0));
+    const { gridWidth, gridHeight, highlightId, gridData } = this.data;
+    const h = Array.from({ length: gridHeight }, () => Array(gridWidth).fill(0));
+    const v = Array.from({ length: gridHeight }, () => Array(gridWidth).fill(0));
     
     if (!highlightId || !gridData.length) {
       this._hRun = h;
@@ -585,9 +716,9 @@ Page({
     }
     
     // 横向计数
-    for (let y = 0; y < gridSize; y++) {
+    for (let y = 0; y < gridHeight; y++) {
       let run = 0;
-      for (let x = 0; x < gridSize; x++) {
+      for (let x = 0; x < gridWidth; x++) {
         const cell = gridData[y] && gridData[y][x];
         if (cell && cell.id === highlightId) {
           run += 1;
@@ -599,9 +730,9 @@ Page({
     }
     
     // 竖向计数
-    for (let x = 0; x < gridSize; x++) {
+    for (let x = 0; x < gridWidth; x++) {
       let run = 0;
-      for (let y = 0; y < gridSize; y++) {
+      for (let y = 0; y < gridHeight; y++) {
         const cell = gridData[y] && gridData[y][x];
         if (cell && cell.id === highlightId) {
           run += 1;
@@ -643,14 +774,14 @@ Page({
   },
 
   _updateRowList() {
-    const { gridSize, gridData, completedMap } = this.data;
+    const { gridWidth, gridHeight, gridData, completedMap } = this.data;
     const rowList = [];
     
-    for (let y = 0; y < gridSize; y++) {
+    for (let y = 0; y < gridHeight; y++) {
       let remaining = 0;
       let allDone = true;
       
-      for (let x = 0; x < gridSize; x++) {
+      for (let x = 0; x < gridWidth; x++) {
         const cell = gridData[y] && gridData[y][x];
         if (cell) {
           if (!completedMap[cell.id]) {
@@ -672,14 +803,14 @@ Page({
   },
 
   _updateColList() {
-    const { gridSize, gridData, completedMap } = this.data;
+    const { gridWidth, gridHeight, gridData, completedMap } = this.data;
     const colList = [];
     
-    for (let x = 0; x < gridSize; x++) {
+    for (let x = 0; x < gridWidth; x++) {
       let remaining = 0;
       let allDone = true;
       
-      for (let y = 0; y < gridSize; y++) {
+      for (let y = 0; y < gridHeight; y++) {
         const cell = gridData[y] && gridData[y][x];
         if (cell) {
           if (!completedMap[cell.id]) {
@@ -702,6 +833,7 @@ Page({
 
   // ========== 交互事件 ==========
   onTabChange(e) {
+    if (!this._focusInteractive()) return;
     const tab = e.currentTarget.dataset.tab;
     this.setData({ tab }, () => {
       this._renderCanvas();
@@ -709,6 +841,7 @@ Page({
   },
 
   onContrastChange(e) {
+    if (!this._focusInteractive()) return;
     const contrast = parseInt(e.detail.value, 10);
     this.setData({ contrast }, () => {
       this._renderCanvas();
@@ -716,7 +849,7 @@ Page({
   },
 
   onCardTap(e) {
-    if (this._longPressTimer) return;
+    if (!this._focusInteractive()) return;
     
     const { type, value } = e.currentTarget.dataset;
     const currentId = this.data.highlightId;
@@ -735,27 +868,28 @@ Page({
   },
 
   onCardLongPress(e) {
+    if (!this._focusInteractive()) return;
     const { type, value } = e.currentTarget.dataset;
-    
-    this._longPressTimer = setTimeout(() => {
-      this._longPressTimer = null;
-      this._markComplete(type, value);
-      wx.vibrateShort();
-    }, 500);
+    // bindlongpress has already recognized the gesture. Delaying it again can
+    // apply a completion after the user has released or left this page.
+    if (this._markComplete(type, value)) wx.vibrateShort();
   },
 
   _markComplete(type, value) {
+    if (!this._focusInteractive()) return false;
     const { gridData, completedMap } = this.data;
     const newMap = { ...completedMap };
     
     if (type === 'color') {
+      if (!gridData.some(row => row.some(cell => cell && cell.id === value))) return false;
       if (newMap[value]) {
         delete newMap[value];
       } else {
         newMap[value] = true;
       }
     } else if (type === 'row') {
-      const y = parseInt(value, 10);
+      const y = Number(value);
+      if (!Number.isInteger(y) || y < 0 || y >= gridData.length) return false;
       const ids = new Set();
       gridData[y].forEach(cell => {
         if (cell) ids.add(cell.id);
@@ -764,7 +898,8 @@ Page({
         newMap[id] = true;
       });
     } else if (type === 'col') {
-      const x = parseInt(value, 10);
+      const x = Number(value);
+      if (!Number.isInteger(x) || x < 0 || !gridData[0] || x >= gridData[0].length) return false;
       const ids = new Set();
       gridData.forEach(row => {
         const cell = row[x];
@@ -773,7 +908,7 @@ Page({
       ids.forEach(id => {
         newMap[id] = true;
       });
-    }
+    } else return false;
     
     this.setData({ completedMap: newMap }, () => {
       this._updateLists();
@@ -785,13 +920,25 @@ Page({
       });
       this._saveProgress();
     });
+    return true;
   },
 
   onResetAll() {
+    if (!this._focusInteractive() || this._resetModalPending) return;
+    this._resetModalPending = true;
+    const epoch = this._focusInteractionEpoch;
+    let handled = false;
+    const finish = () => {
+      if (epoch === this._focusInteractionEpoch) this._resetModalPending = false;
+    };
     wx.showModal({
       title: '重置进度',
       content: '确定要重置所有进度吗？',
       success: (res) => {
+        if (handled) return;
+        handled = true;
+        finish();
+        if (!this._focusInteractive() || epoch !== this._focusInteractionEpoch) return;
         if (res.confirm) {
           this.setData({
             completedMap: {},
@@ -804,17 +951,54 @@ Page({
             this._saveProgress();
           });
         }
-      }
+      },
+      fail: finish
     });
   },
 
-  onBack() {
-    wx.navigateBack({ delta: 1 });
+  async onBack() {
+    if (this._destroyed || this._focusVisible === false || this._backPending) return;
+    const leave = () => wx.navigateBack({ delta: 1,
+      fail: () => wx.switchTab({ url: '/pages/my-patterns/my-patterns' }) });
+    if (!this._focusCurrent()) { leave(); return; }
+    const epoch = this._focusInteractionEpoch;
+    this._backPending = true;
+    try {
+      const saved = await this._saveProgress();
+      if (!this._focusInteractive() || epoch !== this._focusInteractionEpoch) return;
+      if (saved) leave();
+      else wx.showToast({ title: '进度未保存，请重试后返回', icon: 'none' });
+    } finally { this._backPending = false; }
   },
 
   // ========== 保存进度 ==========
   _getCompactPanelHeight() {
-    return 400;
+    return this._compactPanelRpx || 400;
+  },
+
+  _panelViewportHeight(panelHeight) {
+    // Reserve the real panel, its border and the preview padding. A native canvas
+    // must not extend behind ordinary controls, even in the DevTools renderer.
+    return Math.max(1, Math.floor(this._windowHeight - (this._navBarHeight || 0) - (this._safeAreaBottom || 0)
+      - (panelHeight + 52) * this._rpxToPx));
+  },
+
+  _setPanelHeight(panelHeight, panelExpanded, immediate = true) {
+    const displayHeight = this._panelViewportHeight(panelHeight);
+    const { displayWidth, boardCanvasWidth, boardCanvasHeight } = this.data;
+    const scale = Math.max(0.001, this._viewScale);
+    const centerX = (displayWidth / 2 - this._viewOffsetX) / scale;
+    const centerY = (this.data.displayHeight / 2 - this._viewOffsetY) / scale;
+    const wasFitted = this._viewScale <= this._minScale + 0.001;
+    this._minScale = Math.min(1, displayWidth / boardCanvasWidth, displayHeight / boardCanvasHeight);
+    this._viewScale = wasFitted ? this._minScale : Math.max(this._viewScale, this._minScale);
+    this._viewOffsetX = displayWidth / 2 - centerX * this._viewScale;
+    this._viewOffsetY = displayHeight / 2 - centerY * this._viewScale;
+    this.setData({ panelHeight, panelExpanded, displayHeight }, () => {
+      if (!this._focusCurrent()) return;
+      this._resizeCanvasToBoardSize(immediate);
+      if (immediate) this._measureContainerRect();
+    });
   },
 
   _getExpandedPanelHeight() {
@@ -829,10 +1013,7 @@ Page({
     }
 
     const panelExpanded = !this.data.panelExpanded;
-    this.setData({
-      panelExpanded,
-      panelHeight: panelExpanded ? this._getExpandedPanelHeight() : this._getCompactPanelHeight()
-    });
+    this._setPanelHeight(panelExpanded ? this._getExpandedPanelHeight() : this._getCompactPanelHeight(), panelExpanded);
   },
 
   onPanelTouchStart(e) {
@@ -856,10 +1037,7 @@ Page({
     let panelHeight = this._panelStartHeight + deltaY / this._rpxToPx;
     panelHeight = Math.max(minHeight, Math.min(maxHeight, panelHeight));
 
-    this.setData({
-      panelHeight,
-      panelExpanded: panelHeight > (minHeight + maxHeight) / 2
-    });
+    this._setPanelHeight(panelHeight, panelHeight > (minHeight + maxHeight) / 2, false);
   },
 
   onPanelTouchEnd() {
@@ -874,10 +1052,7 @@ Page({
     const maxHeight = this._getExpandedPanelHeight();
     const panelExpanded = this.data.panelHeight > (minHeight + maxHeight) / 2;
 
-    this.setData({
-      panelExpanded,
-      panelHeight: panelExpanded ? maxHeight : minHeight
-    });
+    this._setPanelHeight(panelExpanded ? maxHeight : minHeight, panelExpanded);
 
     this._panelTouchStartY = null;
     this._panelStartHeight = null;
@@ -886,44 +1061,140 @@ Page({
     }, 0);
   },
 
-  _saveProgress() {
-    const { completedMap, gridData } = this.data;
+  _progressSnapshot(completedMap = this.data.completedMap) {
+    const { gridData } = this.data;
     const boxId = this._boxId;
-    
-    if (!boxId) return;
+    const canonicalMap = {};
+    Object.keys(completedMap || {}).sort().forEach(key => { if (completedMap[key] === true) canonicalMap[key] = true; });
     let focusCompletedCells = 0;
     let focusTotalCells = 0;
     (gridData || []).forEach((row) => {
       (row || []).forEach((cell) => {
         if (!cell) return;
         focusTotalCells += 1;
-        if (completedMap[cell.id]) focusCompletedCells += 1;
+        if (canonicalMap[cell.id]) focusCompletedCells += 1;
       });
     });
-    const focusProgress = JSON.stringify({ completedMap });
-    
-    const progressPercent = focusTotalCells > 0 ? Math.round(focusCompletedCells / focusTotalCells * 100) : 0;
-    request.post('/box/progress', {
-      boxId: boxId,
+    const focusProgress = JSON.stringify({ completedMap: canonicalMap });
+    return {
+      boxId: saveProtocol.wireId(boxId),
+      ...(this._displayedDrawingRevision === null ? {} : { expectedDrawingRevision: this._displayedDrawingRevision }),
       focusProgress,
       progressData: focusProgress,
       focusCompletedCells,
       focusTotalCells
-    }).then(() => {
-      analytics.track('focus_progress_save_result', {
-        result: 'success',
-        pattern_id: boxId,
-        progress_percent: progressPercent
-      });
-    }).catch(() => {
-      analytics.track('focus_progress_save_result', {
-        result: 'fail',
-        fail_reason: 'server_error',
-        pattern_id: boxId,
-        progress_percent: progressPercent
-      });
+    };
+  },
+
+  _saveProgress() {
+    if (!this._focusCurrent()) return Promise.resolve(false);
+    if (!this._boxId) return Promise.resolve(true);
+    // Waiting edits may advance, but an uncertain dispatched command stays frozen.
+    const previousWaiting = this._pendingProgress;
+    this._pendingProgress = this._progressSnapshot();
+    if (this._progressRecoveryBlocked) {
+      this._showProgressFailure(this._progressRecoveryBlocked); return Promise.resolve(false);
+    }
+    if (!this._dispatchedProgress && JSON.stringify(this._pendingProgress) === this._acknowledgedProgress) {
+      // A recovered waiting-only edit can be cancelled back to the ACK. Its
+      // cancellation must reach storage too, or a restart would resurrect it.
+      try {
+        if (previousWaiting && this._progressRecoverySlot && this._progressRecoverySlot.revision > 0)
+          this._persistProgress({ waiting: null });
+      } catch (error) { this._showProgressFailure(error); return Promise.resolve(false); }
+      this._pendingProgress = null; return Promise.resolve(true);
+    }
+    try { this._persistProgress(); }
+    catch (error) { this._showProgressFailure(error); return Promise.resolve(false); }
+    return this._flushProgress();
+  },
+
+  _openProgressRecovery(data) {
+    this._progressIdentity = accountIdentity.current();
+    this._progressRecoverySlot = null; this._progressRecoveryBlocked = null;
+    try {
+      const opened = progressRecovery.open(wx, this._progressIdentity, data.boxId);
+      this._progressRecoverySlot = opened.slot;
+      return opened.record && (opened.record.waiting || opened.record.dispatched) ? opened.record : null;
+    } catch (error) { this._progressRecoveryBlocked = error; return null; }
+  },
+
+  _persistProgress(next = {}) {
+    if (this._progressRecoveryBlocked) throw this._progressRecoveryBlocked;
+    if (!saveProtocol.writeToken(this._progressWriteToken) || !this._displayedDrawingRevision)
+      throw new Error('PROGRESS_BASELINE_REQUIRED');
+    return progressRecovery.persist(wx, this._progressRecoverySlot, {
+      view: this._progressRecoveryView, progressWriteToken: this._progressWriteToken,
+      acknowledgedProgress: this._acknowledgedProgress, dispatched: this._dispatchedProgress || null,
+      waiting: this._pendingProgress || null, ...next
     });
   },
+
+  _showProgressFailure(error) {
+    if (!this._focusCurrent()) return;
+    const code = String(error && (error.errorKey || error.code || error.message) || '');
+    this.setData({ focusProgressError: code === 'PROGRESS_BASELINE_REQUIRED'
+      ? '进度缺少保存基线，当前标记保留，请先记录当前进度，再重新打开图纸；不会自动覆盖。'
+      : code.startsWith('PROGRESS_RECOVERY_') || code === 'ACCOUNT_IDENTITY_REQUIRED'
+        ? '本机进度备份未确认或已变化，已暂停发送。当前标记和原备份保留，请先记录当前进度再核对。'
+        : '进度尚未保存；若图纸版本变化，请先核对原图。当前进度保留，点此只重试原版本。' });
+  },
+
+  _flushProgress() {
+    if (this._progressSavePromise) return this._progressSavePromise;
+    if ((!this._pendingProgress && !this._dispatchedProgress) || !this._progressOwnerCurrent())
+      return Promise.resolve(!this._pendingProgress && !this._dispatchedProgress);
+    const save = async () => {
+      if (this._focusCurrent()) this.setData({ progressSaving: true, focusProgressError: '' });
+      try {
+        while ((this._pendingProgress || this._dispatchedProgress) && this._progressOwnerCurrent()) {
+          const progress = this._dispatchedProgress ? this._dispatchedProgress.snapshot : this._pendingProgress;
+          const signature = JSON.stringify(progress);
+          if (signature !== this._acknowledgedProgress) {
+            if (!this._dispatchedProgress) {
+              if (!progress.boxId || !saveProtocol.writeToken(this._progressWriteToken)
+                  || !saveProtocol.decimal(progress.expectedDrawingRevision, true))
+                throw new Error('PROGRESS_BASELINE_REQUIRED');
+              this._dispatchedProgress = { snapshot: progress,
+                body: { ...progress, expectedProgressWriteToken: this._progressWriteToken } };
+            }
+            this._persistProgress();
+            const receipt = await this._progressRequest.post('/box/progress', this._dispatchedProgress.body,
+              { 'X-Account-Identity': this._progressIdentity.accountIdentity });
+            if (!receipt || saveProtocol.wireId(receipt.boxId) !== progress.boxId || !saveProtocol.writeToken(receipt.progressWriteToken))
+              throw new Error('PROGRESS_RECEIPT_MISMATCH');
+            const waiting = this._pendingProgress && JSON.stringify(this._pendingProgress) !== signature ? this._pendingProgress : null;
+            // Publish the ACK/baseline transition durably before clearing the old
+            // command or dispatching a newer waiting snapshot.
+            this._persistProgress({ progressWriteToken: receipt.progressWriteToken,
+              acknowledgedProgress: signature, dispatched: null, waiting });
+            this._progressWriteToken = receipt.progressWriteToken;
+            this._acknowledgedProgress = signature;
+            this._pendingProgress = waiting;
+            if (this._focusCurrent()) analytics.track('focus_progress_save_result', {
+              result: 'success', pattern_id: progress.boxId,
+              progress_percent: progress.focusTotalCells > 0 ? Math.round(progress.focusCompletedCells / progress.focusTotalCells * 100) : 0
+            });
+          }
+          this._dispatchedProgress = null;
+          // A newer change replaces only the waiting snapshot, not the request in flight.
+          if (this._pendingProgress === progress) this._pendingProgress = null;
+        }
+        return !this._pendingProgress;
+      } catch (error) {
+        if (this._focusCurrent()) {
+          this._showProgressFailure(error);
+          analytics.track('focus_progress_save_result', { result: 'fail', fail_reason: 'server_error', pattern_id: this._boxId });
+        }
+        return false;
+      } finally {
+        if (this._focusCurrent()) this.setData({ progressSaving: false });
+      }
+    };
+    this._progressSavePromise = save().finally(() => { this._progressSavePromise = null; });
+    return this._progressSavePromise;
+  },
+  onRetryProgress() { return this._saveProgress(); },
 
   _calcProgressPercent(completedMap) {
     const { gridData } = this.data;
@@ -1113,12 +1384,12 @@ Page({
   },
 
   _resetViewport() {
-    const { displayWidth, displayHeight, boardCanvasSize } = this.data;
-    const boardSize = boardCanvasSize || this.data.canvasSize;
-    this._viewScale = 1;
-    this._viewOffsetX = (displayWidth - boardSize) / 2;
-    this._viewOffsetY = (displayHeight - boardSize) / 2;
-    this._lastPinchPreviewScale = 1;
+    const { displayWidth, displayHeight, boardCanvasWidth, boardCanvasHeight } = this.data;
+    this._minScale = Math.min(1, displayWidth / boardCanvasWidth, displayHeight / boardCanvasHeight);
+    this._viewScale = this._minScale;
+    this._viewOffsetX = (displayWidth - boardCanvasWidth * this._viewScale) / 2;
+    this._viewOffsetY = (displayHeight - boardCanvasHeight * this._viewScale) / 2;
+    this._lastPinchPreviewScale = this._viewScale;
     const qualityDpr = this._getQualityDpr(1, 'high');
     this._resizeBothCanvases(displayWidth, displayHeight, qualityDpr);
     this._renderCanvas();

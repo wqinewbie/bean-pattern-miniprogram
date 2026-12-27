@@ -347,80 +347,6 @@
   border: 4rpx solid #FFF4DC;
 }
 
-.stats-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 32rpx;
-}
-
-.stats-title-row {
-  display: flex;
-  align-items: center;
-  gap: 16rpx;
-}
-
-.stats-bar {
-  width: 6rpx;
-  height: 36rpx;
-  background: #FF9800;
-  border-radius: 3rpx;
-}
-
-.stats-title { font-size: 30rpx; font-weight: 800; color: #5D4037; }
-.stats-count {
-  font-size: 22rpx;
-  font-weight: 700;
-  color: #FF9800;
-  background: #FFF4DC;
-  padding: 8rpx 20rpx;
-  border-radius: 20rpx;
-}
-
-.stats-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20rpx 40rpx;
-}
-
-.stat-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 16rpx;
-  border-bottom: 2rpx dashed #FFF4DC;
-}
-
-.stat-left {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-}
-
-.stat-idx  { font-size: 20rpx; color: #D0B8A1; width: 28rpx; font-weight: 700; }
-
-.stat-dot {
-  width: 44rpx;
-  height: 44rpx;
-  border-radius: 14rpx;
-  border: 4rpx solid #fff;
-  box-shadow: 0 2rpx 8rpx rgba(0,0,0,0.1);
-  flex-shrink: 0;
-}
-
-.stat-info { display: flex; flex-direction: column; gap: 2rpx; }
-.stat-id   { font-size: 26rpx; font-weight: 800; color: #5D4037; }
-
-.stat-count {
-  font-size: 24rpx;
-  font-weight: 800;
-  color: #8C6B4B;
-  background: #FFF9ED;
-  padding: 6rpx 16rpx;
-  border-radius: 12rpx;
-  border: 2rpx solid #FFF4DC;
-}
-
 /* ─── 图纸命名弹框 ─── */
 .name-mask {
   position: fixed;
@@ -666,3 +592,14 @@
   font-weight: 800;
   color: #FFFFFF;
 }
+.result-conversion-notice { margin: 20rpx 24rpx; padding: 20rpx; border-radius: 16rpx; background: #fff5e3; color: #6e5130; font-size: 26rpx; }
+
+@import "flow-panels.wxss";
+
+
+.preview-card,.stats-card { border-radius:16px; border-color:var(--bp-line,#e7dccd); box-shadow:none; }
+.tab { min-height:44px; box-sizing:border-box; display:flex; align-items:center; justify-content:center; font-size:14px; }
+.stats-title { font-size:16px; line-height:1.5; }
+.stats-count,.stat-count { font-size:13px; line-height:1.5; color:var(--bp-muted,#756557); }
+.result-initial-title { font-size:18px; line-height:1.5; }
+.result-initial-sub,.ph-text { font-size:14px; line-height:1.6; }

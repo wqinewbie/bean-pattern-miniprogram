@@ -1,0 +1,16 @@
+<view class="beta-page" style="padding-top:{{betaTopInset}}px" wx:if="{{tempAiBeta}}">
+  <text class="beta-title">{{stopped ? '生成任务' : '正在生成 AI 预览'}}</text>
+  <text class="beta-copy beta-page-intro">先生成参考图，再由你决定是否制作图纸。</text>
+  <view class="beta-card">
+    <text class="beta-heading">{{stopped ? '查看任务状态' : '生成任务状态'}}</text>
+    <text class="beta-copy">AI 参考图：{{aiPreviewStatusLabel}}</text>
+    <text wx:if="{{patternStatusLabel}}" class="beta-copy">体验图纸：{{patternStatusLabel}}</text>
+    <text class="beta-copy">{{statusText}}</text>
+    <text wx:if="{{styleName}}" class="beta-copy">生成风格：{{styleName}}</text>
+    <text wx:if="{{creditLabel}}" class="beta-copy">{{creditLabel}}</text>
+    <text class="beta-small">可先离开，稍后在“我的图纸”查看结果。图纸暂未完成时，仍可查看已生成的 AI 参考图。</text>
+  </view>
+  <text wx:if="{{betaError}}" class="beta-error">{{betaError}}</text>
+  <button wx:if="{{stopped && taskId}}" class="beta-button" bindtap="onRefreshBetaTask">刷新任务状态</button>
+  <button class="beta-button beta-button-primary" bindtap="onGoHistory">返回我的图纸</button>
+</view>

@@ -1,7 +1,7 @@
 <view class="patterns-page">
-  <page-nav-bar title="时光机" bind:back="onBack"></page-nav-bar>
+  <page-nav-bar title="制作记录" subtitle="时光机 · 找回做过的图纸" bind:back="onBack"></page-nav-bar>
 
-  <scroll-view scroll-y class="patterns-scroll">
+  <scroll-view scroll-y class="patterns-scroll" bindscrolltolower="onReachBottom" lower-threshold="120">
     <view class="patterns-toolbar">
       <view class="search-box {{searchFocused ? 'search-box--focus' : ''}}">
         <image class="search-icon" src="/assets/icons/lucide-search-orange.svg" mode="aspectFit"/>
@@ -14,23 +14,33 @@
 
     <view wx:if="{{loading}}" class="loading-state">
       <view class="loading-spinner"></view>
-      <text class="loading-text">正在加载时光机...</text>
+      <text class="loading-text">正在打开制作记录…</text>
     </view>
 
+    <view wx:elif="{{!loggedIn}}" class="empty-state">
+      <text class="empty-text">登录后查看自己的制作记录</text>
+      <button class="bp-primary" bindtap="onLogin">微信登录</button>
+    </view>
+    <view wx:elif="{{loadError && !history.length}}" class="empty-state">
+      <text class="empty-text">{{loadError}}</text>
+      <button class="bp-primary" bindtap="onRetry">重新加载</button>
+    </view>
     <view wx:elif="{{filteredHistory.length===0}}" class="empty-state">
       <view class="empty-icon-wrap">
-        <image class="empty-icon" src="/assets/icons/lucide-clock-orange.svg" mode="aspectFit"/>
+        <image class="empty-icon" src="/assets/icons/lucide-file-text-orange.svg" mode="aspectFit"/>
       </view>
-      <text class="empty-text">{{keyword ? '没有找到相关记录' : '还没有魔法记忆哦'}}</text>
+      <text class="empty-text">{{keyword ? '没有找到相关记录' : '制作过的图纸会保存在这里'}}</text>
+      <button wx:if="{{keyword}}" class="bp-secondary" bindtap="onClearSearch">清空搜索</button>
+      <button wx:else class="bp-primary" bindtap="onCreate">去制作</button>
     </view>
 
     <!-- 缩略图模式 -->
     <view wx:elif="{{viewMode === 'thumb'}}" class="patterns-grid">
       <view wx:for="{{filteredHistory}}" wx:key="id" class="pattern-card">
         <view class="pattern-thumb" bindtap="onItemTap" data-id="{{item.id}}">
-          <canvas wx:if="{{item.hasCanvasCover}}" id="histThumbCanvas{{item.id}}" class="thumb-canvas" type="2d"/>
+          <canvas wx:if="{{item.hasCanvasCover && !thumbnailErrors[item.id]}}" id="histThumbCanvas{{item.id}}" class="thumb-canvas" type="2d"/>
           <image wx:elif="{{item.sourceUrl}}" class="thumb-img" src="{{item.sourceUrl}}" mode="aspectFill" lazy-load="true" />
-          <view wx:else class="thumb-ph">{{item.gridSize || 64}}x{{item.gridSize || 64}}</view>
+          <view wx:else class="thumb-ph">{{item.dimensions ? item.dimensions + ' · 打开查看' : '打开查看'}}</view>
           <view wx:if="{{item.boxId}}" class="source-badge source-badge--saved">
             <text>已保存</text>
           </view>
@@ -67,8 +77,9 @@
               bindtouchend="onTouchEnd"
               data-id="{{item.id}}">
           <view class="list-item-main" bindtap="onItemTap" data-id="{{item.id}}">
-            <image wx:if="{{item.sourceUrl}}" class="list-thumb" src="{{item.sourceUrl}}" mode="aspectFill" lazy-load="true" />
-            <view wx:else class="list-thumb list-thumb--ph">{{item.gridSize || 64}}</view>
+            <canvas wx:if="{{item.hasCanvasCover && !thumbnailErrors[item.id]}}" id="histListCanvas{{item.id}}" class="list-thumb" type="2d"/>
+            <image wx:elif="{{item.sourceUrl}}" class="list-thumb" src="{{item.sourceUrl}}" mode="aspectFill" lazy-load="true" />
+            <view wx:else class="list-thumb list-thumb--ph">打开查看</view>
             <view class="list-info">
               <text class="list-name">{{item.name || ('记录#'+item.id)}}</text>
               <text class="list-meta-text">{{item.metaText}}</text>
@@ -79,6 +90,7 @@
       </view>
     </view>
 
+    <button wx:if="{{loadError && history.length}}" class="bp-secondary" bindtap="onRetry">{{loadError}}</button>
     <!-- 加载更多提示 -->
     <view class="load-more" wx:if="{{!loading && filteredHistory.length > 0}}">
       <view wx:if="{{loadingMore}}" class="loading-text">

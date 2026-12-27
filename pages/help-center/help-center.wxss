@@ -137,3 +137,15 @@ page {
   transform: scale(0.95);
   background: #fff;
 }
+
+/* UI polish: readable text and stable surfaces. */
+.help-page { padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+.help-section-title { font-size: 18px; color: #3f3329; }
+.help-faq-item { padding: 18px; border: 1px solid #e7dccd; border-radius: 16px; box-shadow: none; }
+.help-faq-question { font-size: 16px; font-weight: 700; color: #3f3329; }
+.help-faq-answer { display: block; font-size: 14px; line-height: 1.8; font-weight: 400; color: #756557; }
+.help-contact-card { padding: 22px 18px; background: #fff0de; box-shadow: none; border: 1px solid #e7dccd; border-radius: 16px; }
+.help-contact-title { font-size: 18px; color: #3f3329; }
+.help-contact-desc { font-size: 14px; line-height: 1.65; color: #756557; font-weight: 400; }
+.help-contact-btn { min-height: 44px; width: 100%; padding: 12px 16px; box-sizing: border-box; background: #9a481e; color: #fff; font-size: 15px; border-radius: 12px; }
+.help-contact-btn:active { background: #813c19; transform: none; }

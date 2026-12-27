@@ -1,4 +1,9 @@
 const storage = require('../../utils/storage');
+const featureConfig = require('../../utils/config');
+
+function betaPopupsBlocked() {
+  return featureConfig.TEMP_EXTERNAL_API_BETA === true && featureConfig.PAYMENT_ENABLED !== true;
+}
 
 function getPopupVersionKey(popupKey, config) {
   const version = config ? [
@@ -29,6 +34,10 @@ Component({
 
   methods: {
     show(popupKey, config) {
+      if (betaPopupsBlocked()) {
+        this.setData({ visible: false, neverShowKey: '', config: {} });
+        return;
+      }
       const hidden = storage.getJSON(storage.KEYS.POPUP_HIDDEN, {});
       const versionKey = getPopupVersionKey(popupKey, config || {});
       const legacyKey = getLegacyPopupVersionKey(popupKey, config || {});
@@ -65,9 +74,13 @@ Component({
     noop() {},
 
     onConfirm() {
+      if (betaPopupsBlocked()) {
+        this.setData({ visible: false, neverShowKey: '', config: {} });
+        return;
+      }
       const { config } = this.properties;
       if (config.buttonUrl) {
-        wx.navigateTo({ url: config.buttonUrl });
+        require('../../utils/flow-navigation').open(config.buttonUrl);
       }
       this.hide();
       this.triggerEvent('confirm');

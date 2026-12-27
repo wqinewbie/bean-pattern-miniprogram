@@ -1,6 +1,7 @@
 class ToolEngine {
   constructor(options = {}) {
     this._getGridSize = options.getGridSize || (() => 0);
+    this._getGridRows = options.getGridRows || this._getGridSize;
     this._getPixel = options.getPixel || (() => null);
     this._setPixel = options.setPixel || (() => false);
     this._paintPixel = options.paintPixel || (() => {});
@@ -38,6 +39,7 @@ class ToolEngine {
 
   floodFill(startRow, startCol, newColor) {
     const gridSize = this._getGridSize();
+    const gridRows = this._getGridRows();
     const targetColor = this._getPixel(startRow, startCol);
     if (this._colorEquals(targetColor, newColor)) {
       return { changed: false, changedCells: new Set() };
@@ -49,7 +51,7 @@ class ToolEngine {
 
     while (stack.length > 0) {
       const [row, col] = stack.pop();
-      if (row < 0 || row >= gridSize || col < 0 || col >= gridSize) continue;
+      if (row < 0 || row >= gridRows || col < 0 || col >= gridSize) continue;
 
       const key = `${row},${col}`;
       if (visited.has(key)) continue;

@@ -6,13 +6,13 @@ Component({
     value: { type: null, value: null },
     title: { type: String, value: '' },
     placeholder: { type: String, value: '请选择' },
-    activeColor: { type: String, value: '#FF9800' },
+    activeColor: { type: String, value: '#9A5A21' },
     maxHeight: { type: Number, value: 400 },
     placement: { type: String, value: 'auto' },
     panelBackground: { type: String, value: '#FFF9ED' },
     panelBorderColor: { type: String, value: '#FFEBB5' },
     activeBackground: { type: String, value: '#FFF4DC' },
-    optionTextColor: { type: String, value: '#8C6B4B' }
+    optionTextColor: { type: String, value: '#624C40' }
   },
 
   data: {

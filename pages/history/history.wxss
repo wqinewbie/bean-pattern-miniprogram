@@ -461,3 +461,27 @@
   color: #FF8C42;
   font-weight: 700;
 }
+
+
+/* Legacy library entries use the same readable controls as My Patterns. */
+.patterns-page { background:var(--bp-bg,#fff9ef); color:var(--bp-text,#3f3329); }
+.patterns-scroll { padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+.search-box,.view-toggle-btn { min-height:44px; box-sizing:border-box; border-radius:12px; }
+.search-input { min-height:44px; font-size:15px; }
+.search-placeholder { color:var(--bp-muted,#756557); }
+.view-toggle-btn { font-size:13px; color:var(--bp-accent,#9a481e); }
+.empty-state,.loading-state { padding:36px 16px; gap:16px; }
+.empty-text,.loading-text { font-size:15px; line-height:1.65; color:var(--bp-muted,#756557); }
+.pattern-card { border-color:var(--bp-line,#e7dccd); border-radius:16px; box-shadow:none; }
+.pattern-name,.list-name { font-size:15px; line-height:1.5; }
+.pattern-meta-text,.list-meta-text { font-size:12px; line-height:1.6; color:var(--bp-muted,#756557); }
+.pattern-name-row { align-items:flex-start; flex-wrap:wrap; }
+.pattern-name { flex:1 1 100%; }
+.pattern-name-actions { width:100%; justify-content:flex-end; }
+.icon-btn { width:44px; height:44px; min-width:44px; }
+.list-action-bg { min-width:44px; font-size:14px; }
+.save-modal { max-height:80vh; overflow-y:auto; padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+.modal-title { font-size:22px; }
+.modal-input { font-size:15px; min-height:44px; }
+.modal-hint { font-size:12px; line-height:1.5; }
+.modal-btn { min-height:44px; font-size:15px; }

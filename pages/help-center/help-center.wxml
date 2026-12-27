@@ -12,7 +12,6 @@
           <view wx:for="{{helpFaqs}}" wx:key="question" class="help-faq-item">
             <view class="help-faq-header">
               <text class="help-faq-question">{{item.question}}</text>
-              <text class="help-faq-arrow">›</text>
             </view>
             <text class="help-faq-answer">{{item.answer}}</text>
           </view>
@@ -21,7 +20,7 @@
 
       <view class="help-contact-card">
         <text class="help-contact-title">还有其他问题？</text>
-        <text class="help-contact-desc">我们的客服团队随时为您服务</text>
+        <text class="help-contact-desc">描述遇到的问题，客服会在收到消息后回复</text>
         <button class="help-contact-btn" open-type="contact" session-from="help-center">联系在线客服</button>
       </view>
     </view>

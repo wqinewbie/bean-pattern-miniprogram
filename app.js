@@ -19,6 +19,7 @@ App({
     },
     watermarkConfigLoaded: false,
     prefetch: {
+      owner: '',
       profile: null,
       stats: null,
       profileAt: 0,
@@ -44,8 +45,7 @@ App({
   onShow(options) {
     this.captureInviteCode(options);
     analytics.captureLaunch(options);
-    const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
-    if (sessionId) this.prefetchProfileData();
+    this.prefetchProfileData();
   },
 
   onHide() {
@@ -80,17 +80,25 @@ App({
     }, 300);
   },
 
+  clearProfilePrefetch() {
+    this._prefetchEpoch = (this._prefetchEpoch || 0) + 1;
+    this.globalData.prefetch = { owner: '', profile: null, stats: null, profileAt: 0 };
+  },
+
   prefetchProfileData() {
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
+    const epoch = this._prefetchEpoch = (this._prefetchEpoch || 0) + 1;
+    if (!sessionId || !this.globalData.prefetch || this.globalData.prefetch.owner !== sessionId) {
+      this.globalData.prefetch = { owner: sessionId, profile: null, stats: null, profileAt: 0 };
+    }
     if (!sessionId) return;
-    Promise.all([
+    return Promise.all([
       request.get('/user/profile'),
       request.get('/user/stats')
     ])
       .then(([profile, stats]) => {
-        this.globalData.prefetch.profile = profile || null;
-        this.globalData.prefetch.stats = stats || null;
-        this.globalData.prefetch.profileAt = Date.now();
+        if (sessionId !== storage.get(storage.KEYS.SESSION_ID, '') || epoch !== this._prefetchEpoch) return;
+        this.globalData.prefetch = { owner: sessionId, profile: profile || null, stats: stats || null, profileAt: Date.now() };
       })
       .catch(() => {});
   },
@@ -109,10 +117,14 @@ App({
     if (this._suppressSilentLogin) return Promise.reject(new Error('silent login suppressed'));
     if (this._silentLoginPromise) return this._silentLoginPromise;
     const loginToken = ++this._silentLoginToken;
+    const identity = require('./utils/account-identity'), before = identity.capture();
 
     this._silentLoginPromise = new Promise((resolve, reject) => {
       wx.login({
         success: (res) => {
+          if (this._suppressSilentLogin || loginToken !== this._silentLoginToken || !identity.matches(before)) {
+            reject(new Error('silent login cancelled')); return;
+          }
           if (!res.code) {
             reject(new Error('wx.login no code'));
             return;
@@ -120,7 +132,7 @@ App({
           const inviteCode = storage.get(storage.KEYS.PENDING_INVITE_CODE, '');
           request.post('/auth/login', { code: res.code, inviteCode })
             .then((data) => {
-              if (this._suppressSilentLogin || loginToken !== this._silentLoginToken) {
+              if (this._suppressSilentLogin || loginToken !== this._silentLoginToken || !identity.matches(before)) {
                 reject(new Error('silent login cancelled'));
                 return;
               }
@@ -129,7 +141,7 @@ App({
                 reject(new Error('no session id'));
                 return;
               }
-              storage.set(storage.KEYS.SESSION_ID, sessionId);
+              require('./utils/account-identity').acceptLogin(data, sessionId);
               this._suppressSilentLogin = false;
               if (data.inviteCode) storage.set(storage.KEYS.MY_INVITE_CODE, data.inviteCode);
               storage.remove(storage.KEYS.PENDING_INVITE_CODE);

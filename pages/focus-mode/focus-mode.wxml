@@ -1,20 +1,25 @@
 <view class="page">
-  <page-nav-bar title="沉浸式拼豆" subtitle="{{gridSize}}×{{gridSize}}" bgColor="rgba(255,235,181,0.9)" showBack="{{true}}" bind:back="onBack" />
+  <page-nav-bar title="沉浸式拼豆" subtitle="{{loadError || loading ? '' : gridWidth + '×' + gridHeight}}" bgColor="rgba(255,235,181,0.9)" showBack="{{true}}" bind:back="onBack" />
+  <view wx:if="{{focusStartError}}" class="focus-start-error" bindtap="onRetryFocusStart">{{focusStartError}}</view>
+  <view wx:if="{{canvasError && !loadError}}" id="focus-canvas-retry" class="focus-canvas-error" bindtap="onRetryCanvas">{{canvasError}}</view>
 
   <view
     class="main-area"
+    style="margin-bottom: calc({{panelHeight + 4}}rpx + env(safe-area-inset-bottom));"
     bindtouchstart="handleTouchStart"
     bindtouchmove="handleTouchMove"
     bindtouchend="handleTouchEnd"
     bindtouchcancel="handleTouchEnd"
   >
-    <view class="grid-preview" style="padding-bottom: {{gridPaddingBottom}}rpx;">
+    <view class="grid-preview">
       <view
         class="canvas-container"
         style="width:{{displayWidth}}px;height:{{displayHeight}}px;"
       >
         <view class="canvas-wrapper">
+          <view wx:if="{{loadError}}" bindtap="onBack" style="position:absolute;left:0;right:0;top:40%;z-index:10;text-align:center;background:#fff;padding:16px;color:#5D4037;">{{loadError}}</view>
           <bead-canvas2d
+            wx:if="{{!loadError}}"
             id="immersiveCanvas"
             canvas-id="immersive-canvas"
             width="{{displayWidth}}"
@@ -25,6 +30,7 @@
             style="position: absolute; left: 0; top: 0; z-index: 1; width: {{displayWidth}}px; height: {{displayHeight}}px;"
           />
           <bead-canvas2d
+            wx:if="{{!loadError}}"
             id="immersiveTextCanvas"
             canvas-id="immersive-text-canvas"
             width="{{displayWidth}}"
@@ -35,6 +41,7 @@
             style="position: absolute; left: 0; top: 0; z-index: 2; width: {{displayWidth}}px; height: {{displayHeight}}px;"
           />
           <bead-canvas2d
+            wx:if="{{!loadError}}"
             id="immersiveGridCanvas"
             canvas-id="immersive-grid-canvas"
             width="{{displayWidth}}"
@@ -48,13 +55,13 @@
       </view>
     </view>
 
-    <view class="focus-reset-fab" bindtap="onResetAll">
+    <view wx:if="{{!loadError}}" class="focus-reset-fab" bindtap="onResetAll">
       <text class="fab-icon">↺</text>
       <text class="fab-text">重置</text>
     </view>
   </view>
 
-  <view class="focus-panel {{panelExpanded ? 'focus-panel--expanded' : ''}}" style="height: {{panelHeight}}rpx;">
+  <view wx:if="{{!loadError}}" class="focus-panel {{panelExpanded ? 'focus-panel--expanded' : ''}}" style="height: {{panelHeight}}rpx;">
     <view
       class="focus-panel-handle"
       bindtouchstart="onPanelTouchStart"
@@ -66,6 +73,7 @@
     </view>
 
     <view class="focus-panel-content">
+      <view wx:if="{{focusProgressError || progressSaving}}" class="focus-progress-status" bindtap="onRetryProgress">{{focusProgressError || '正在保存进度…'}}</view>
       <view class="contrast-section">
         <view class="contrast-card">
           <text class="contrast-label">透明度</text>

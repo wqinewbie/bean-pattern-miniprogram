@@ -1,5 +1,12 @@
 const request = require('./request');
 
+// This candidate has no client-side override for the server payment gate.
+function paymentDisabled() {
+  const error = new Error('AI 生成体验版期间支付暂未开放');
+  error.code = 'PAYMENT_DISABLED';
+  return Promise.reject(error);
+}
+
 /**
  * 会员系统 API 封装
  */
@@ -38,6 +45,10 @@ function getPrivileges() {
   return request.get('/vip/privileges');
 }
 
+function getCreditWallet() { return request.get('/credits/wallet'); }
+function getCreditPackages() { return request.get('/credits/packages'); }
+function purchaseCredits() { return paymentDisabled(); }
+
 // ==================== 会员相关 ====================
 
 /**
@@ -52,12 +63,8 @@ function getVipInfo() {
  * @param {string} packageCode - 套餐代码：month/quarter/year
  * @param {number} couponId - 优惠券ID（可选）
  */
-function purchaseVip(packageCode, couponId) {
-  const body = { packageCode };
-  if (couponId) {
-    body.couponId = couponId;
-  }
-  return request.post('/orders/vip', body);
+function purchaseVip() {
+  return paymentDisabled();
 }
 
 /**
@@ -74,12 +81,8 @@ function cancelAutoRenew() {
  * @param {string} packageCode - 套餐代码：c10/c30/c100
  * @param {number} couponId - 优惠券ID（可选）
  */
-function purchaseCard(packageCode, couponId) {
-  const body = { packageCode };
-  if (couponId) {
-    body.couponId = couponId;
-  }
-  return request.post('/orders/card', body);
+function purchaseCard() {
+  return paymentDisabled();
 }
 
 // ==================== 订单相关 ====================
@@ -148,12 +151,14 @@ function getAiQuotaInfo() {
 }
 
 /**
- * 使用AI次数
+ * 旧独立扣次入口已关闭；次数由 AI 任务提交和完成流程在服务端统一记账。
  * @param {string} bizType - 业务类型：AI_GENERATE/AI_ENHANCE
  * @param {string} bizId - 业务ID
  */
-function useAiQuota(bizType, bizId) {
-  return request.post('/ai-count/use', { bizType, bizId });
+function useAiQuota() {
+  const error = new Error('请通过 AI 生成任务使用次数');
+  error.code = 'TASK_SCOPED_QUOTA_REQUIRED';
+  return Promise.reject(error);
 }
 
 /**
@@ -275,6 +280,9 @@ module.exports = {
   getVipPackages,
   getCardPackages,
   getPrivileges,
+  getCreditWallet,
+  getCreditPackages,
+  purchaseCredits,
 
   // 会员相关
   getVipInfo,

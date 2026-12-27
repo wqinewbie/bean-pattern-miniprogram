@@ -1,5 +1,6 @@
 {
   "pages": [
+    "pages/convert/convert",
     "pages/index/index",
     "pages/tutorial-play/tutorial-play",
     "pages/generate/generate",
@@ -19,7 +20,6 @@
     "pages/generating/generating",
     "pages/ai-result/ai-result",
     "pages/vip/vip",
-    "pages/convert/convert",
     "pages/draft/draft",
     "pages/activity/activity",
     "pages/review-task-submit/review-task-submit",
@@ -40,16 +40,12 @@
     "borderStyle": "white",
     "list": [
       {
-        "pagePath": "pages/index/index",
-        "text": "首页"
-      },
-      {
         "pagePath": "pages/convert/convert",
-        "text": "转图纸"
+        "text": "制作"
       },
       {
-        "pagePath": "pages/ai-generate/ai-generate",
-        "text": "AI生成"
+        "pagePath": "pages/my-patterns/my-patterns",
+        "text": "我的图纸"
       },
       {
         "pagePath": "pages/profile/profile",

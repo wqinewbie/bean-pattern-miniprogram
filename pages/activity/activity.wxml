@@ -11,7 +11,7 @@
   <view wx:elif="{{error}}" class="error-container">
     <text class="error-icon">!</text>
     <text class="error-text">{{errorMessage}}</text>
-    <button class="retry-button" bindtap="loadActivity">重试</button>
+    <button wx:if="{{activityCode}}" class="retry-button" bindtap="loadActivity">重新加载</button><button class="bp-secondary" bindtap="onBack">返回继续制作</button>
   </view>
 
   <!-- 活动内容 -->
@@ -41,7 +41,7 @@
             <text class="hero-title">{{item.title}}</text>
             <text class="hero-sub">{{item.subtitle}}</text>
             <view wx:if="{{item.badges && item.badges.length > 0}}" class="badge-row">
-              <view class="badge" wx:for="{{item.badges}}" wx:for-item="badge" wx:key="idx">
+              <view class="badge" wx:for="{{item.badges}}" wx:for-item="badge" wx:key="text">
                 <text class="badge-icon">{{badge.icon}}</text>
                 <text class="badge-text">{{badge.text}}</text>
               </view>
@@ -69,7 +69,7 @@
           <!-- 5. 规则列表组件 -->
           <view wx:elif="{{item.type === 'rule-list'}}" class="rule-list-container">
             <view class="rule-list">
-              <view class="rule-item" wx:for="{{item.rules}}" wx:for-item="rule" wx:key="idx">
+              <view class="rule-item" wx:for="{{item.rules}}" wx:for-item="rule" wx:for-index="idx" wx:key="*this">
                 <text class="rule-num">{{idx + 1}}</text>
                 <text class="rule-text">{{rule}}</text>
               </view>
@@ -79,7 +79,7 @@
           <!-- 6. 奖品网格组件 -->
           <view wx:elif="{{item.type === 'prize-grid'}}" class="prize-grid-container">
             <view class="prize-grid">
-              <view class="prize-item" wx:for="{{item.prizes}}" wx:for-item="prize" wx:key="idx">
+              <view class="prize-item" wx:for="{{item.prizes}}" wx:for-item="prize" wx:key="name">
                 <text class="prize-emoji">{{prize.emoji}}</text>
                 <text class="prize-name">{{prize.name}}</text>
                 <text class="prize-desc">{{prize.desc}}</text>
@@ -114,7 +114,7 @@
           <!-- 8. 图标画廊组件 -->
           <view wx:elif="{{item.type === 'icon-gallery'}}" class="gallery-container">
             <view class="gallery-preview">
-              <view class="bean-dot" wx:for="{{item.icons}}" wx:for-item="icon" wx:key="idx">
+              <view class="bean-dot" wx:for="{{item.icons}}" wx:for-item="icon" wx:key="*this">
                 {{icon}}
               </view>
             </view>
@@ -132,7 +132,7 @@
       <button
         class="action-button {{canParticipate && !participated ? 'active' : 'disabled'}}"
         bindtap="onActionButton"
-        disabled="{{!canParticipate || participated}}">
+        loading="{{claiming}}" disabled="{{!canParticipate || participated || claiming}}">
         {{participated ? '已参与' : (canParticipate ? buttonText : errorMessage)}}
       </button>
     </view>

@@ -15,6 +15,7 @@
           <text wx:if="{{item.expiringSoon}}" class="gift-soon-tag">即将过期</text>
         </view>
         <text wx:if="{{item.expireText}}" class="gift-expire">有效期至：{{item.expireText}}</text>
+        <text wx:if="{{item.rewardBlockMessage && item.tabStatus === 'available'}}" class="gift-expire">{{item.rewardBlockMessage}}</text>
       </view>
       <view wx:if="{{item.canUse}}" class="gift-use-btn {{processing ? 'gift-use-btn--disabled' : ''}}" bindtap="onUse" data-gift="{{item}}">{{processing ? '处理中...' : (item.isPackageGift ? '兑换' : '使用')}}</view>
     </view>

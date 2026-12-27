@@ -1,0 +1,37 @@
+<view class="kit">
+  <view wx:if="{{!valid}}" class="notice">备豆清单暂时无法核对，请重新打开图纸。</view>
+  <block wx:else>
+    <button id="kit-toggle" class="title" bindtap="toggleOpen" aria-expanded="{{expanded}}">
+      <text class="title-label">备豆清单</text>
+      <text class="total">{{colorCount}} 色 · {{total}} 颗</text>
+      <text class="expand">{{expanded ? '收起' : '展开'}}</text>
+    </button>
+    <view wx:if="{{expanded}}" class="body">
+      <view class="ready-line">
+        <text>已备 <text class="ready-count">{{checkedCount}} / {{colorCount}}</text> 色</text>
+        <button id="kit-copy" class="copy" bindtap="copyAll">复制全部清单</button>
+      </view>
+      <text wx:if="{{copyState}}" class="notice">{{copyState}}</text>
+      <view class="track"><view class="progress" style="width:{{checkedCount * 100 / colorCount}}%"></view></view>
+      <view class="sorts">
+        <button id="kit-count" class="sort {{sort==='count'?'active':''}}" data-action="count" bindtap="changeView">按用量</button>
+        <button id="kit-code" class="sort {{sort==='code'?'active':''}}" data-action="code" bindtap="changeView">按色号</button>
+        <button id="kit-small" wx:if="{{smallCount}}" class="sort rare {{smallOnly?'active':''}}" data-action="small" bindtap="changeView">{{smallOnly ? '显示全部' : '≤' + limit + ' 颗 · ' + smallCount + ' 色'}}</button>
+      </view>
+      <text class="notice">{{smallOnly ? '少量颜色可能是眼睛、嘴线等细节。' : '点色号勾选已备，再点取消。勾选仅本页有效。'}}</text>
+      <view class="swatches">
+        <button wx:for="{{rows}}" wx:key="index" id="kit-row-{{index}}" class="swatch {{item.checked?'checked':''}}"
+          data-index="{{item.index}}" data-position="{{index}}" bindtap="toggleReady"
+          aria-label="{{item.code}} {{item.note}} {{item.count}} 颗，{{item.checked?'已备':'未备'}}">
+          <view class="dot" style="background-color:{{item.hex}}"></view>
+          <view class="details">
+            <text class="code">{{item.code}}</text>
+            <text class="amount">{{item.count}} 颗</text>
+            <text wx:if="{{item.note}}" class="note">{{item.note}}</text>
+          </view>
+          <view class="tick">{{item.checked ? '✓' : ''}}</view>
+        </button>
+      </view>
+    </view>
+  </block>
+</view>

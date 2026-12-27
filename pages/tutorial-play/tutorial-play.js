@@ -1,31 +1,13 @@
-const app = getApp();
-
+function safeDecode(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 Page({
-  data: {
-    videoUrl: '',
-    title: '',
-    description: '',
-    showError: false,
+  data: { videoUrl: '', title: '拼豆教程', description: '', showError: false },
+  onLoad(options = {}) {
+    const videoUrl = safeDecode(options.url);
+    this.setData({ videoUrl: /^https:\/\//i.test(videoUrl) ? videoUrl : '', title: safeDecode(options.title) || '拼豆教程', description: safeDecode(options.desc) });
   },
-
-  onLoad(options) {
-    if (options.url) {
-      this.setData({ videoUrl: decodeURIComponent(options.url) });
-    }
-    if (options.title) {
-      this.setData({ title: decodeURIComponent(options.title) });
-    }
-    if (options.desc) {
-      this.setData({ description: decodeURIComponent(options.desc) });
-    }
-  },
-
-  onVideoError(e) {
-    console.error('Video error:', e.detail);
-    this.setData({ showError: true });
-  },
-
-  onVideoLoaded(e) {
-    console.log('Video loaded');
-  },
+  onVideoError() { this.setData({ showError: true }); },
+  onVideoLoaded() { this.setData({ showError: false }); },
+  onRetry() { this.setData({ showError: false }); },
+  onHelp() { wx.redirectTo({ url: '/pages/help-center/help-center' }); },
+  onBack() { wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/profile/profile' }) }); }
 });

@@ -3,6 +3,7 @@ const { cacheProfile, hasSession } = require('../../utils/profile-guard');
 const popupManager = require('../../utils/popup-manager');
 const storage = require('../../utils/storage');
 const loginTrigger = require('../../utils/login-trigger');
+const creditUi = require('../../utils/credit-ui');
 
 const app = getApp();
 
@@ -23,6 +24,8 @@ Page({
     isLoggedIn: false,
     isVip: false,
     magicCount: 0,
+    creditMode: creditUi.creditMode,
+    creditWallet: null, creditLoading: false, walletError: '',
     statusBarHeight: 44,
     bannerTop: 120,
     bannerList: [],
@@ -41,7 +44,12 @@ Page({
     currentPopup: {},
   },
 
+  onDirectConvert() { wx.switchTab({ url: '/pages/convert/convert' }); },
+
   onLoad() {
+    this._legacyHomeRedirect = true;
+    wx.switchTab({ url: '/pages/convert/convert' });
+    return;
     const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : {};
     const appBaseInfo = wx.getAppBaseInfo ? wx.getAppBaseInfo() : {};
     const statusBarHeight = windowInfo.statusBarHeight || appBaseInfo.statusBarHeight || 20;
@@ -58,6 +66,8 @@ Page({
   },
 
   onShow() {
+    if (this._legacyHomeRedirect) return;
+    creditUi.showWallet(this);
     this.syncTabBar();
     const loggedIn = hasSession();
     const nickName = storage.get(storage.KEYS.NICK_NAME, '');
@@ -83,7 +93,12 @@ Page({
   },
 
   refreshUserProfile() {
+    const owner = storage.get(storage.KEYS.SESSION_ID, '');
+    if (!owner) return;
+    const epoch = this._profileEpoch = (this._profileEpoch || 0) + 1;
+    const isCurrent = () => owner === storage.get(storage.KEYS.SESSION_ID, '') && epoch === this._profileEpoch;
     const _apply = (profile) => {
+      if (!isCurrent()) return;
       cacheProfile(profile);
       const vipExpire = profile.vipExpireAt || profile.vipExpire || '';
       const isVip = !!(vipExpire && new Date(vipExpire) > new Date());
@@ -98,12 +113,13 @@ Page({
     };
 
     const _showPopup = () => {
+      if (!isCurrent()) return;
       popupManager.setPopupComponent(this.selectComponent('#globalPopup'));
       popupManager.checkAndShowPopup();
     };
 
     const prefetched = (app && app.globalData && app.globalData.prefetch) || {};
-    const isFresh = prefetched.profileAt && (Date.now() - prefetched.profileAt < 30000);
+    const isFresh = prefetched.owner === owner && prefetched.profileAt && (Date.now() - prefetched.profileAt < 30000);
 
     if (isFresh && prefetched.profile) {
       _apply(prefetched.profile);
@@ -111,7 +127,7 @@ Page({
       return;
     }
 
-    request.get('/user/profile')
+    return request.get('/user/profile')
       .then((profile) => {
         _apply(profile || {});
       })
@@ -120,6 +136,8 @@ Page({
         _showPopup();
       });
   },
+
+  onCreditBalance() { wx.navigateTo({ url: '/pages/vip/vip?tab=credits' }); },
 
   loadBanners() {
     const pickText = (value, fallback) => {
@@ -215,7 +233,7 @@ Page({
       case 'NAVIGATE':
         // 小程序内跳转
         if (linkValue.indexOf('/pages/') === 0) {
-          wx.navigateTo({ url: linkValue });
+          require('../../utils/flow-navigation').open(linkValue);
         } else {
           wx.showToast({ title: '页面配置无效', icon: 'none' });
         }
@@ -244,7 +262,7 @@ Page({
       // 兼容旧版本
       case 'PAGE':
         if (linkValue.indexOf('/pages/') === 0) {
-          wx.navigateTo({ url: linkValue });
+          require('../../utils/flow-navigation').open(linkValue);
         } else {
           wx.showToast({ title: '页面配置无效', icon: 'none' });
         }
@@ -261,7 +279,7 @@ Page({
         if (linkValue && actionType === 'NONE') {
           // 兼容处理
           if (linkValue.indexOf('/pages/') === 0) {
-            wx.navigateTo({ url: linkValue });
+            require('../../utils/flow-navigation').open(linkValue);
           }
         }
         break;
@@ -299,7 +317,7 @@ Page({
                 wx.showToast({ title: '兑换成功', icon: 'success' });
               } catch (redeemErr) {
                 wx.hideLoading();
-                wx.showToast({ title: redeemErr.message || '兑换失败', icon: 'none' });
+                wx.showToast({ title: creditUi.rewardError(redeemErr, '兑换失败'), icon: 'none' });
               }
             }
             this.setData({ bannerClaiming: false });
@@ -313,7 +331,7 @@ Page({
       wx.hideLoading();
       this.setData({ bannerClaiming: false });
       wx.showToast({
-        title: err.message || '领取失败',
+        title: creditUi.rewardError(err, '领取失败'),
         icon: 'none'
       });
     }
@@ -332,7 +350,7 @@ Page({
 
   onBeadPatternAI() {
     if (!this.checkLogin()) return;
-    wx.switchTab({ url: '/pages/ai-generate/ai-generate' });
+    wx.navigateTo({ url: '/pages/ai-generate/ai-generate' });
   },
 
   onDrawBoard() {
@@ -360,12 +378,14 @@ Page({
   },
 
   onHide() {
+    creditUi.hideWallet(this);
     if (this.data.bannerList.length > 1) {
       this.setData({ bannerAutoplay: false });
     }
   },
 
   onUnload() {
+    creditUi.hideWallet(this);
     if (this._loginModalTimer) clearTimeout(this._loginModalTimer);
     this._loginModalTimer = null;
     this._loginCallback = null;

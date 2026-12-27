@@ -1,0 +1,20 @@
+/* Shared visual vocabulary. Explicit classes keep fine canvas controls independent. */
+page {
+  --bp-bg: #fff9ef; --bp-surface: #ffffff; --bp-text: #3f3329;
+  --bp-muted: #756557; --bp-line: #e7dccd; --bp-accent: #9a481e;
+  --bp-accent-soft: #fff0de; --bp-danger: #b23b31; --bp-radius: 16px;
+  color: var(--bp-text); font-size: 15px; line-height: 1.55;
+}
+.bp-title { font-size: 22px; line-height: 1.35; font-weight: 700; color: var(--bp-text); }
+.bp-body { font-size: 15px; line-height: 1.65; color: var(--bp-text); }
+.bp-caption { font-size: 12px; line-height: 1.6; color: var(--bp-muted); }
+.bp-page-padding { padding-left: 16px; padding-right: 16px; }
+.bp-bottom-safe { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+.bp-primary, .bp-secondary { min-height: 44px; min-width: 44px; box-sizing: border-box; padding: 12px 18px; border-radius: 12px; font-size: 15px; line-height: 1.4; font-weight: 600; text-align: center; }
+.bp-primary { background: var(--bp-accent); color: #fff; border: 1px solid var(--bp-accent); }
+.bp-secondary { background: #fff; color: var(--bp-accent); border: 1px solid var(--bp-line); }
+.bp-primary::after, .bp-secondary::after { border: 0; }
+.bp-primary[disabled], .bp-secondary[disabled] { background: #eee8df; color: #776f66; border-color: #e0d8cd; }
+.bp-state-card { margin: 20px 16px; padding: 24px 18px; background: #fff; border: 1px solid var(--bp-line); border-radius: var(--bp-radius); text-align: center; }
+.bp-state-title { display: block; font-size: 18px; line-height: 1.45; font-weight: 700; margin-bottom: 8px; }
+.bp-state-copy { display: block; font-size: 14px; line-height: 1.65; color: var(--bp-muted); margin-bottom: 18px; }

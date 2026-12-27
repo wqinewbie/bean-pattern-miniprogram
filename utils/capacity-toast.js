@@ -5,15 +5,13 @@ const DEFAULT_MESSAGES = {
 const analytics = require('./analytics');
 
 function getCapacityFullMessage(result, type = 'box') {
-  if (result && result.capacityMessage) return result.capacityMessage;
-
   const current = result && Number(result.capacityCurrent);
   const limit = result && Number(result.capacityLimit);
   const base = DEFAULT_MESSAGES[type] || DEFAULT_MESSAGES.box;
   if (Number.isFinite(current) && Number.isFinite(limit) && limit > 0) {
-    return `${base}（${current}/${limit}），请删除${type === 'draft' ? '草稿' : '图纸'}或升级会员`;
+    return `本次已保存（${current}/${limit}）。新增${type === 'draft' ? '草稿' : '图纸'}前请管理空间`;
   }
-  return `${base}，请删除${type === 'draft' ? '草稿' : '图纸'}或升级会员`;
+  return `本次已保存。${base}，新增前请管理空间`;
 }
 
 function showCapacityFullIfNeeded(result, options = {}) {

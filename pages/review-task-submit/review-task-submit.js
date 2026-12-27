@@ -1,10 +1,11 @@
 const request = require('../../utils/request');
-const { API_BASE_URL } = require('../../utils/config');
+const { TEMP_EXTERNAL_API_BETA } = require('../../utils/config');
 const { getSafeAreaLayout } = require('../../utils/safe-area');
 const { requestReviewTaskResultSubscribe } = require('../../utils/subscribe-message');
 
 Page({
   data: {
+    legacyDisabled: TEMP_EXTERNAL_API_BETA === true,
     taskCode: '',
     taskName: '',
     submissionText: '',
@@ -43,7 +44,7 @@ Page({
   },
 
   onBack() {
-    wx.navigateBack();
+    wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/profile/profile' }) });
   },
 
   onInputText(e) {
@@ -56,6 +57,7 @@ Page({
   },
 
   onChooseImage(e) {
+    if (this.data.legacyDisabled || this.data.submitting) return;
     const index = Number(e.currentTarget.dataset.index || 0);
     wx.chooseMedia({
       count: 1,
@@ -73,6 +75,7 @@ Page({
   },
 
   onSubmit() {
+    if (this.data.legacyDisabled) { wx.showToast({ title: '体验版暂未开放此任务', icon: 'none' }); return; }
     const { taskCode, submissionText, proofImages, canSubmit, submitting } = this.data;
     if (submitting) {
       return;
@@ -97,7 +100,7 @@ Page({
       .then(() => {
         this.setData({ submitting: false });
         wx.showToast({ title: '提交成功', icon: 'success' });
-        setTimeout(() => wx.navigateBack(), 500);
+        setTimeout(() => wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/profile/profile' }) }), 500);
       })
       .catch((err) => {
         this.setData({ submitting: false });

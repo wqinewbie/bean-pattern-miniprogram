@@ -6,10 +6,14 @@
 
   <!-- Content -->
   <scroll-view scroll-y class="edit-scroll">
+    <view wx:if="{{profileLoading || profileError}}" class="profile-save-note">
+      <text>{{profileLoading ? '正在读取账号资料…' : profileError}}</text>
+      <button wx:if="{{profileError}}" bindtap="onLoginSuccess">重新读取资料</button>
+    </view>
     <!-- 头像区域 -->
     <view class="avatar-section">
       <view class="avatar-box-edit">
-        <button class="avatar-button" open-type="chooseAvatar" bindchooseavatar="onChooseAvatar">
+        <button class="avatar-button" disabled="{{submitting || profileLoading || profileError}}" open-type="chooseAvatar" bindchooseavatar="onChooseAvatar">
           <image wx:if="{{avatarUrl}}" class="avatar-image" src="{{avatarUrl}}" mode="aspectFill"/>
           <view wx:else class="avatar-placeholder">👤</view>
         </button>
@@ -21,7 +25,7 @@
     <view class="fields-container">
       <view class="field-card">
         <text class="field-label">昵称</text>
-        <input class="field-input" type="nickname" maxlength="20" value="{{nickName}}" bindinput="onNickNameInput" placeholder="请输入昵称"/>
+        <input class="field-input" cursor-spacing="24" confirm-type="done" disabled="{{submitting || profileLoading || profileError}}" type="nickname" maxlength="20" value="{{nickName}}" bindinput="onNickNameInput" placeholder="请输入昵称"/>
       </view>
 
       <view class="field-card">
@@ -29,17 +33,18 @@
         <view class="phone-field-wrap">
           <text wx:if="{{phone}}" class="phone-value">{{phone}}</text>
           <text wx:else class="phone-placeholder">点击获取手机号</text>
-          <button class="phone-hit-btn" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber"></button>
+          <button class="phone-hit-btn" disabled="{{submitting || profileLoading || profileError}}" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber"></button>
         </view>
       </view>
     </view>
 
     <!-- 保存按钮 -->
-    <view wx:if="{{isEditing}}" class="save-btn" bindtap="onSubmit">
-      {{submitting ? '保存中...' : '保存修改'}}
-    </view>
+    <button wx:if="{{isEditing}}" class="save-btn" bindtap="onSubmit" loading="{{submitting}}" disabled="{{submitting || profileLoading || profileError}}">
+      {{submitting ? '保存中…' : '保存修改'}}
+    </button>
+    <text class="profile-save-note">头像与昵称在点击保存后更新</text>
 
     <view style="height: 80rpx;"></view>
   </scroll-view>
-  <login-modal id="login-modal" />
+  <login-modal id="login-modal" bind:loginsuccess="onLoginSuccess" />
 </view>

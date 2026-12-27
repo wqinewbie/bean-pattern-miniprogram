@@ -1,0 +1,28 @@
+.kit { color: #49382f; font-size: 26rpx; text-align: left; width: 100%; }
+.kit button { padding: 0; margin: 0; box-sizing: border-box; font-size: inherit; color: inherit; font-weight: 600; background: transparent; line-height: 1.35; min-height: 76rpx; display: flex; align-items: center; justify-content: center; width: auto; border-radius: 18rpx; }
+.kit button::after { border: 0; }
+.kit button.title { min-height: 88rpx; width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 12rpx; }
+.title-label { font-size: 31rpx; font-weight: 800; }
+.total { font-size: 24rpx; color: #755642; font-weight: 500; }
+.expand { font-size: 24rpx; margin-left: auto; color: #9a4d0d; }
+.body { border-top: 2rpx solid #f5ebdf; padding-top: 14rpx; }
+.ready-line, .sorts { display: flex; align-items: center; justify-content: space-between; gap: 8rpx; }
+.ready-count { font-size: 29rpx; font-weight: 700; }
+.kit button.copy { font-size: 25rpx; padding: 0 20rpx; color: #78400b; background: #fff1d2; }
+.track { background: #f5eee4; border-radius: 12rpx; overflow: hidden; margin: 20rpx 0 24rpx; height: 10rpx; }
+.progress { height: 100%; background: #369070; }
+.sorts { justify-content: flex-start; flex-wrap: wrap; }
+.kit button.sort { min-height: 76rpx; padding: 0 16rpx; color: #7b6150; font-size: 24rpx; background: #faf6ef; }
+.kit button.rare { margin-left: auto; }
+.kit button.active { color: #fff; background: #654630; }
+.notice { display: block; color: #785f50; font-size: 23rpx; line-height: 1.55; margin: 16rpx 0 20rpx; }
+.swatches { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14rpx; }
+.kit button.swatch { width: 100%; height: 100%; min-height: 116rpx; border: 2rpx solid #f0e7dc; padding: 16rpx 12rpx; gap: 12rpx; justify-content: flex-start; text-align: left; }
+.dot { width: 48rpx; height: 48rpx; border-radius: 14rpx; border: 2rpx solid rgba(50,36,17,.14); flex: none; }
+.details { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.code { word-break: break-all; font-size: 27rpx; font-weight: 700; }
+.amount { font-size: 24rpx; color: #705642; font-weight: 500; }
+.note { font-weight: 400; font-size: 21rpx; color: #785f50; word-break: break-all; }
+.tick { width: 30rpx; height: 30rpx; border: 2rpx solid #d7c8b6; border-radius: 50%; flex: none; color: #fff; font-size: 23rpx; line-height: 30rpx; text-align: center; }
+.kit button.checked { background: #f1faf4; border-color: #a7d1bc; }
+.checked .tick { border-color: #257351; background: #257351; }

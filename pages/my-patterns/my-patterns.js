@@ -1,591 +1,402 @@
 const request = require('../../utils/request');
-const { hasSession } = require('../../utils/profile-guard');
-const loginTrigger = require('../../utils/login-trigger');
-const { getSafeAreaLayout } = require('../../utils/safe-area');
+const storage = require('../../utils/storage');
+const login = require('../../utils/login-trigger');
+const navigation = require('../../utils/flow-navigation');
+const library = require('../../utils/flow-library');
+const { getDpr } = require('../../utils/canvas2d/core');
 const { API_BASE_URL } = require('../../utils/config');
-const analytics = require('../../utils/analytics');
+const session = () => storage.get(storage.KEYS.SESSION_ID, '');
+const PAGE_SIZE = 20;
+const MAX_FETCHES = 8;
+const TASK_REFRESH_BATCH = 4;
 
-const THUMB_RENDER_BATCH_SIZE = 4;
-const THUMB_MAX_SAMPLE_GRID = 80;
-
-function scheduleIdle(callback, delay = 0) {
-  if (typeof wx !== 'undefined' && wx.nextTick && delay === 0) {
-    wx.nextTick(callback);
-    return;
+function thumbnailSize(row, displayPixels) {
+  const side = Math.max(row.width, row.height);
+  // At this scale the card can show every bead, but the narrow cells of a
+  // fixed 256px thumbnail can shrink below one screen pixel and disappear.
+  if (side > 0 && side <= 256 && displayPixels >= side && displayPixels * Math.floor(256 / side) < 256) {
+    return side * 2 * Math.ceil(128 / side);
   }
-  setTimeout(callback, delay);
-}
-
-function resolveImageUrl(url) {
-  if (!url) return '';
-  url = String(url).trim();
-  if (!url) return '';
-  // 过滤掉本地临时文件路径（这些路径不应该存在于数据库中）
-  if (url.startsWith('wxfile://')) return '';
-  // 如果是完整的 HTTP/HTTPS URL（COS URL），直接返回
-  if (/^https?:\/\//i.test(url)) return url;
-  // 如果是相对路径，拼接 API_BASE_URL
-  return API_BASE_URL.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
+  return 256;
 }
 
 Page({
   data: {
-    patterns: [],
-    filteredPatterns: [],
-    keyword: '',
-    loading: true,
-    loadingMore: false,
-    hasMore: true,
-    page: 1,
-    pageSize: 20,
-    total: 0,
-    patternCurrent: 0,
-    patternLimit: 0,
-    patternRuleText: '',
-    patternRuleLoaded: false,
-    navTop: 88,
-    statusBarHeight: 44,
-    navHeight: 32,
-    capsuleWidth: 87,
-    searchFocused: false,
-    viewMode: 'thumb',
-    swipedOffsets: {},
-    touchItemId: null,
-    touchStartX: 0,
-    touchLastX: 0,
-    swipeOpenPx: 140,
-    isSwiping: false,
-    swipeOffset: 0,
+    patterns: [], partialPatterns: [], filteredPatterns: [], keyword: '', filter: 'recent', viewMode: 'thumb',
+    filters: [{ key: 'recent', label: '最近' }, { key: 'box', label: '已入箱' }, { key: 'favorite', label: '收藏' },
+      { key: 'focus', label: '继续拼' }, { key: 'draft', label: '画板草稿' }],
+    loading: false, loadingMore: false, hasMore: false, loadError: '', loggedIn: false, refreshAvailable: false, refreshing: false,
+    thumbnailPixels: 0
   },
-  _pendingSwipeOffset: null,
-  _swipeRaf: null,
-  _renderedThumbKeys: null,
-  _thumbRenderTimer: null,
-  _patternById: null,
-  _patternRenderDataById: null,
-
-  onLoad() {
-    this._renderedThumbKeys = new Set();
-    this._patternById = {};
-    this._patternRenderDataById = {};
-    this.calcNavTop();
-  },
+  onLoad() { this._refreshEpoch = 0; this._refreshWork = null; this._epoch = 0; this._pollGeneration = 0; this._rows = {}; this._sources = {}; this._displayRows = []; this._thumbnailUrls = {}; },
   onShow() {
-    this.calcNavTop();
-    this.loadPatternRule();
-    if (!this._dataLoaded || this._needsRefresh) {
-      this.loadPatterns(true);
-    }
-    const tab = this.selectComponent('#appTabBar');
-    if (tab && tab.setSelected) tab.setSelected(3);
+    this._visible = true;
+    const tab = this.getTabBar ? this.getTabBar() : this.selectComponent('#appTabBar');
+    if (tab && tab.setSelected) tab.setSelected(1);
+    this.loadPatterns(true);
   },
-
-  onUnload() {
-    if (this._thumbRenderTimer) {
-      clearTimeout(this._thumbRenderTimer);
-      this._thumbRenderTimer = null;
-    }
-    if (this._renderedThumbKeys) this._renderedThumbKeys.clear();
+  onHide() {
+    this._visible = false; ++this._epoch; ++this._refreshEpoch;
+    this._refreshWork = null;
+    if (!this._destroyed && this.data.refreshing) this.setData({ refreshing: false });
+    clearTimeout(this._pollTimer); clearTimeout(this._thumbTimer);
   },
-
-  calcNavTop() {
-    const layout = getSafeAreaLayout();
-    const menuButton = layout.menuButton || {};
-    this.setData({
-      navTop: layout.navTop,
-      statusBarHeight: menuButton.top || layout.statusBarHeight || 44,
-      navHeight: menuButton.height || 32,
-      capsuleWidth: menuButton.width || 87,
-    });
+  onUnload() { this._destroyed = true; this.onHide(); this._rows = {}; this._sources = {}; },
+  current(owner, epoch) { return !this._destroyed && this._visible && owner === session() && epoch === this._epoch; },
+  _syncExpiredLibrary(owner) {
+    if (owner && !this._destroyed && this._visible && owner === this._owner && !session()) { this.loadPatterns(true); return true; }
+    return false;
   },
-
-  loadPatternRule() {
-    return request.get('/privilege/check/pattern-box')
-      .then((rule) => {
-        const current = Number(rule.current || 0);
-        const limit = Number(rule.limit || 0);
-        if (!Number.isFinite(limit) || limit <= 0 || rule.current === undefined) {
-          this.setData({ patternRuleLoaded: false });
-          return;
-        }
-        this.setData({
-          patternCurrent: current,
-          patternLimit: limit,
-          patternRuleText: `${current}/${limit}`,
-          patternRuleLoaded: true
-        });
-      })
-      .catch(() => {
-        this.setData({ patternRuleLoaded: false });
-      });
-  },
-
-  loadPatterns(reset = false) {
+  async loadPatterns(reset = false) {
+    if (!reset && (this._loadingEpoch === this._epoch || this.data.loading || this.data.loadingMore || !this.data.hasMore)) return;
+    ++this._pollGeneration;
+    clearTimeout(this._pollTimer);
+    const owner = session();
     if (reset) {
-      if (this._renderedThumbKeys) this._renderedThumbKeys.clear();
-      this.setData({
-        page: 1,
-        hasMore: true,
-        loading: !this._dataLoaded
-      });
-    } else {
-      if (!this.data.hasMore || this.data.loadingMore) return Promise.resolve();
-      this.setData({ loadingMore: true });
-    }
-
-    if (!hasSession()) {
-      wx.showToast({ title: '请先登录', icon: 'none' });
-      loginTrigger.showLogin();
-      this.setData({ loading: false, loadingMore: false });
-      return Promise.resolve();
-    }
-
-    return request.get('/box/list', {
-      page: this.data.page,
-      pageSize: this.data.pageSize
-    })
-      .then((res) => {
-        if (reset) {
-          this._patternById = {};
-          this._patternRenderDataById = {};
-        }
-        const newItems = (Array.isArray(res.list) ? res.list : []).map(item => {
-          let mappedPixelData = [];
-          try {
-            mappedPixelData = item.mappedPixelData
-              ? (typeof item.mappedPixelData === 'string' ? JSON.parse(item.mappedPixelData) : item.mappedPixelData)
-              : [];
-          } catch (e) {
-            console.error('解析 mappedPixelData 失败:', e, 'item.id:', item.id);
-            mappedPixelData = [];
-          }
-          const rawSourceUrl = item.sourceUrl || '';
-          const resolvedSourceUrl = resolveImageUrl(rawSourceUrl);
-          const resolvedCoverUrl = resolveImageUrl(item.coverUrl || item.sourceUrl || '');
-          const hasMappedData = Array.isArray(mappedPixelData) && mappedPixelData.length > 0;
-          const sourceType = this.getPatternSourceType(item);
-          const isAiSource = sourceType === 'ai';
-          const hasOriginal = !!(resolvedSourceUrl && resolvedSourceUrl.trim());
-          const isDraftSource = sourceType === 'draft';
-
-          if (isDraftSource) {
-            console.log('草稿箱来源记录:', {
-              id: item.id,
-              name: item.name,
-              sourceType: item.sourceType,
-              draftId: item.draftId,
-              hasOriginal,
-              hasMappedData,
-              mappedPixelDataLength: mappedPixelData.length,
-              mappedPixelDataType: typeof mappedPixelData
-            });
-          }
-
-          const listItem = {
-            id: item.id,
-            name: item.name || ('图纸#' + item.id),
-            gridSize: item.gridSize,
-            colorCount: item.colorCount,
-            brand: item.brand,
-            sourceType: item.sourceType || '',
-            sourceLabel: this.getPatternSourceLabel(sourceType),
-            sourceClass: this.getPatternSourceClass(sourceType),
-            draftId: item.draftId || null,
-            historyId: item.historyId || null,
-            sourceUrl: isAiSource ? '' : resolvedSourceUrl,
-            coverUrl: isAiSource ? '' : (resolvedCoverUrl || resolvedSourceUrl),
-            createdAt: this.formatTime(item.createdAt),
-            boxId: item.id,
-            hasOriginal: isAiSource ? false : hasOriginal,
-            isDraftSource,
-            hasCanvasCover: hasMappedData && (isDraftSource || isAiSource || !resolvedCoverUrl),
-          };
-          this._patternById[String(listItem.id)] = listItem;
-          if (hasMappedData) {
-            this._patternRenderDataById[String(listItem.id)] = {
-              gridSize: listItem.gridSize || 64,
-              mappedPixelData,
-              updatedAt: item.updatedAt || item.createdAt || ''
-            };
-          }
-          return listItem;
-        });
-
-        const patterns = reset ? newItems : [...this.data.patterns, ...newItems];
-
-        // 立即计算 filteredPatterns，避免显示空状态闪烁
-        const kw = (this.data.keyword || '').trim().toLowerCase();
-        const filteredPatterns = kw
-          ? patterns.filter(p => (p.name || '').toLowerCase().includes(kw))
-          : [...patterns];
-
-        this._dataLoaded = true;
-        this._needsRefresh = false;
-        this.setData({
-          patterns,
-          filteredPatterns,
-          page: this.data.page + 1,
-          hasMore: res.hasMore || false,
-          total: res.total || 0,
-          patternCurrent: res.total || 0,
-          patternRuleText: this.data.patternRuleLoaded ? `${Number(res.total || 0)}/${Number(this.data.patternLimit || 0)}` : '',
-          loading: false,
-          loadingMore: false
-        }, () => {
-          this.scheduleRenderThumbnails(60);
-        });
-      })
-      .catch(() => {
-        wx.showToast({ title: '加载失败', icon: 'none' });
-        this.setData({ loading: false, loadingMore: false });
-      });
-  },
-
-  onReachBottom() {
-    if (this.data.keyword) return;
-    this.loadPatterns(false);
-  },
-
-  onPullDownRefresh() {
-    this.loadPatterns(true).finally(() => {
-      wx.stopPullDownRefresh();
-    });
-  },
-
-  onItemTap(e) {
-    const item = this._getPatternById(e.currentTarget.dataset.id);
-    if (!item) return;
-    const isAi = item.sourceType === 'AI' || (item.sourceLabel === 'AI生成') ? '&isAi=1' : '';
-    wx.navigateTo({
-      url: '/pages/preview/preview?boxId=' + item.id + isAi
-    });
-  },
-
-  onBack() {
-    wx.navigateBack({
-      fail: () => {
-        wx.switchTab({ url: '/pages/profile/profile' });
+      ++this._epoch;
+      this._pollTaskQueue = [];
+      this._taskRefreshFailed = false;
+      this._pollUntil = Date.now() + 2 * 60 * 1000;
+      this._sources = Object.fromEntries(Object.keys(library.SOURCES).map(k => [k, { page: 1, hasMore: true, rows: [], frontier: Infinity, error: false }]));
+      this._displayRows = [];
+      this.setData({ partialPatterns: [] });
+      if (owner !== this._owner) {
+        this._rows = {}; this._thumbnailUrls = {};
+        this.setData({ patterns: [], filteredPatterns: [], keyword: '', filter: 'recent' });
       }
-    });
-  },
-
-  onDelete(e) {
-    const id = e.currentTarget.dataset.id;
-    this.closeSwipe();
-    wx.showModal({
-      title: '提示', content: '确认删除此图纸？',
-      success: (res) => {
-        if (res.confirm) {
-          request.delete('/box/delete/' + id)
-            .then(() => {
-              const patterns = this.data.patterns.filter(p => String(p.id) !== String(id));
-              if (this._patternById) delete this._patternById[String(id)];
-              if (this._patternRenderDataById) delete this._patternRenderDataById[String(id)];
-              this.setData({ patterns }, () => {
-                this.applyFilter();
-                if (this._renderedThumbKeys) this._renderedThumbKeys.clear();
-                this.scheduleRenderThumbnails(60);
-              });
-              wx.showToast({ title: '已删除', icon: 'success' });
-              analytics.track('pattern_delete_result', {
-                result: 'success',
-                container_type: 'pattern_box',
-                pattern_id: id,
-                pattern_source: 'box'
-              }, { immediate: true });
-            })
-            .finally(() => this.loadPatternRule())
-            .catch(() => wx.showToast({ title: '操作失败', icon: 'none' }));
-        }
-      }
-    });
-  },
-
-  closeSwipe() {
-    const offsets = { ...this.data.swipedOffsets };
-    Object.keys(offsets).forEach(k => { offsets[k] = 0; });
-    this._pendingSwipeOffset = null;
-    this.setData({ swipedOffsets: offsets, touchItemId: null, touchLastX: 0, isSwiping: false, swipeOffset: 0 });
-  },
-
-  formatTime(timeStr) {
-    if (!timeStr) return '';
-    const d = new Date(timeStr);
-    if (isNaN(d.getTime())) return timeStr;
-    const pad = (n) => String(n).padStart(2, '0');
-    return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate()) +
-           ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-  },
-
-  getPatternSourceType(item) {
-    const raw = String(item.sourceType || '').toUpperCase();
-    if (raw === 'AI') return 'ai';
-    if (item.draftId || raw === 'DRAW') return 'draft';
-    if (raw === 'LOCAL') return 'free';
-    const lc = raw.toLowerCase();
-    if (lc.includes('ai')) return 'ai';
-    if (lc.includes('draft') || lc.includes('draw')) return 'draft';
-    if (lc.includes('free') || lc.includes('convert') || lc.includes('image')) return 'free';
-    if (item.sourceUrl) return 'free';
-    return '';
-  },
-
-  getPatternSourceLabel(sourceType) {
-    if (sourceType === 'ai') return 'AI生成';
-    if (sourceType === 'draft') return '草稿箱';
-    if (sourceType === 'free') return '图片转换';
-    return '';
-  },
-
-  getPatternSourceClass(sourceType) {
-    return sourceType || '';
-  },
-
-  onSearchInput(e) {
-    this.setData({ keyword: (e.detail.value || '').trim() }, () => {
-      this.applyFilter();
-      this.scheduleRenderThumbnails(60);
-    });
-  },
-
-  onSearchFocus() {
-    this.setData({ searchFocused: true });
-  },
-
-  onSearchBlur() {
-    this.setData({ searchFocused: false });
-  },
-
-  onToggleViewMode() {
-    const nextMode = this.data.viewMode === 'thumb' ? 'list' : 'thumb';
-    this.closeSwipe();
-    this.setData({ viewMode: nextMode }, () => {
-      this.scheduleRenderThumbnails(60);
-    });
-  },
-
-  onRename(e) {
-    if (this._renaming) return;
-    const item = this._getPatternById(e.currentTarget.dataset.id);
-    if (!item) return;
-    this.closeSwipe();
-    wx.showModal({
-      title: '重命名',
-      editable: true,
-      placeholderText: '输入新名称',
-      content: item.name || '未命名作品',
-      success: (res) => {
-        if (res.confirm && res.content) {
-          const newName = res.content.trim();
-          if (!newName || newName === item.name) return;
-          this._renaming = true;
-          wx.showLoading({ title: '保存中...', mask: true });
-          request.put('/box/rename', { id: item.id, name: newName })
-            .then(() => {
-              const patterns = this.data.patterns.map(p => {
-                if (String(p.id) === String(item.id)) {
-                  return { ...p, name: newName };
-                }
-                return p;
-              });
-              if (this._patternById && this._patternById[String(item.id)]) {
-                this._patternById[String(item.id)].name = newName;
-              }
-              this.setData({ patterns }, () => {
-                this.applyFilter();
-              });
-              wx.showToast({ title: '已重命名', icon: 'success' });
-            })
-            .catch((err) => wx.showToast({ title: (err && err.message) || '操作失败', icon: 'none' }))
-            .finally(() => {
-              this._renaming = false;
-              wx.hideLoading();
-            });
-        }
-      }
-    });
-  },
-
-  onTouchStart(e) {
-    if (this.data.viewMode !== 'list') return;
-    const id = e.currentTarget.dataset.id;
-    const x = e.touches[0].pageX;
-    // 关闭前一个打开的
-    const offsets = { ...this.data.swipedOffsets };
-    Object.keys(offsets).forEach(k => {
-      if (k !== String(id)) offsets[k] = 0;
-    });
-    this.setData({
-      touchItemId: id,
-      touchStartX: x,
-      touchLastX: x,
-      swipedOffsets: offsets,
-      isSwiping: true,
-      swipeOffset: offsets[String(id)] || 0,
-    });
-    this._pendingSwipeOffset = null;
-  },
-
-  onTouchMove(e) {
-    if (this.data.viewMode !== 'list') return;
-    if (!this.data.touchItemId) return;
-    const x = e.touches[0].pageX;
-    const lastX = this.data.touchLastX;
-    const currentOffset = this._pendingSwipeOffset !== null ? this._pendingSwipeOffset : (this.data.swipeOffset || 0);
-
-    // 计算本次移动的增量
-    const deltaX = lastX - x;
-    // 在当前偏移基础上累加增量
-    let newOffset = currentOffset - deltaX;
-
-    // 限制滑动范围：0 到 -swipeOpenPx
-    newOffset = Math.max(-this.data.swipeOpenPx, Math.min(0, newOffset));
-
-    this.data.touchLastX = x;
-    this._scheduleSwipeOffset(newOffset);
-  },
-
-  onTouchEnd(e) {
-    if (this.data.viewMode !== 'list') return;
-    if (!this.data.touchItemId) return;
-    const id = this.data.touchItemId;
-    const currentOffset = this._pendingSwipeOffset !== null ? this._pendingSwipeOffset : (this.data.swipeOffset || this.data.swipedOffsets[String(id)] || 0);
-    const threshold = this.data.swipeOpenPx * 0.4;
-    const snapOpen = Math.abs(currentOffset) > threshold;
-    this.setData({
-      [`swipedOffsets.${id}`]: snapOpen ? -this.data.swipeOpenPx : 0,
-      swipeOffset: snapOpen ? -this.data.swipeOpenPx : 0,
-      touchItemId: null,
-      touchStartX: 0,
-      touchLastX: 0,
-      isSwiping: false,
-    });
-    this._pendingSwipeOffset = null;
-  },
-
-  _scheduleSwipeOffset(offset) {
-    this._pendingSwipeOffset = offset;
-    if (this._swipeRaf) return;
-    const runner = () => {
-      this._swipeRaf = null;
-      const id = this.data.touchItemId;
-      if (!id || this._pendingSwipeOffset === null) return;
-      const next = this._pendingSwipeOffset;
-      this.setData({
-        swipeOffset: next
-      });
-    };
-    if (wx.nextTick) {
-      this._swipeRaf = true;
-      wx.nextTick(runner);
-    } else {
-      this._swipeRaf = setTimeout(runner, 16);
+      this._owner = owner;
     }
-  },
-
-  applyFilter() {
-    const patterns = this.data.patterns || [];
-    const kw = (this.data.keyword || '').trim().toLowerCase();
-    if (!kw) {
-      this.setData({ filteredPatterns: [...patterns] });
+    if (!owner) {
+      this._sources = {}; this._rows = {}; this._displayRows = []; this._thumbnailUrls = {};
+      this.setData({ patterns: [], partialPatterns: [], filteredPatterns: [], loading: false, loadingMore: false, hasMore: false, loggedIn: false, loadError: '' });
       return;
     }
-    const filtered = patterns.filter(p => {
-      const name = (p.name || '').toLowerCase();
-      return name.includes(kw);
+    const epoch = this._epoch, valid = () => this.current(owner, epoch);
+    this._loadingEpoch = epoch;
+    const api = request.forOwner(owner, valid);
+    const target = (reset ? 0 : this._displayRows.length) + PAGE_SIZE;
+    // A reset clears the buffered list even for the same owner; keep its empty state hidden until loading finishes.
+    this.setData({ loggedIn: true, loading: reset, loadingMore: !reset, loadError: '' });
+    const failed = new Set();
+    let fetched = 0;
+    while (valid()) {
+      this.publishRows(target);
+      if (this._displayRows.length >= target || fetched >= MAX_FETCHES) break;
+      const boundary = library.watermark(this._sources);
+      const kinds = Object.keys(this._sources).filter(kind => {
+        const source = this._sources[kind];
+        return source.hasMore && source.frontier === boundary && !failed.has(kind);
+      }).slice(0, MAX_FETCHES - fetched);
+      if (!kinds.length) break;
+      fetched += kinds.length;
+      await Promise.all(kinds.map(async kind => {
+        const source = this._sources[kind];
+        try {
+          const response = await api.get(library.SOURCES[kind], { page: source.page, pageSize: PAGE_SIZE });
+          if (!valid()) return;
+          const list = Array.isArray(response.list) ? response.list : [];
+          if (!list.length && response.hasMore === true) throw Error('EMPTY_LIBRARY_PAGE');
+          const unique = new Map(source.rows.map(row => [String(kind === 'TASK' ? row.taskId : row.id), row]));
+          list.forEach(row => unique.set(String(kind === 'TASK' ? row.taskId : row.id), row));
+          source.rows = [...unique.values()]; source.page++;
+          source.hasMore = response.hasMore === true; source.error = false;
+          source.frontier = source.hasMore ? Math.min(source.frontier, library.sortTime(kind, list[list.length - 1])) : -Infinity;
+        } catch (_) { if (valid()) { source.error = true; failed.add(kind); } }
+      }));
+    }
+    if (!valid()) {
+      if (!this._destroyed && this._visible && owner === this._owner && !session()) return this.loadPatterns(true);
+      return;
+    }
+    this.publishRows(target);
+    this.setData({ loading: false, loadingMore: false });
+    this._loadingEpoch = null;
+    this.scheduleTaskRefresh(owner, epoch);
+  },
+  publishRows(target = Math.max(this._displayRows.length, (this.data.partialPatterns || []).length)) {
+    const records = library.merge(Object.fromEntries(Object.entries(this._sources).map(([kind, s]) => [kind, s.rows])), API_BASE_URL);
+    const canonical = new Map(records.flatMap(row => row.aliases.map(key => [key, row])));
+    const shown = new Set(), displayed = [];
+    this._displayRows.forEach(previous => {
+      const next = canonical.get(previous.key);
+      if (!next || shown.has(next.key)) return;
+      displayed.push(Object.assign({}, next, { sortTime: previous.sortTime })); shown.add(next.key);
     });
-    this.setData({ filteredPatterns: filtered });
-  },
-
-  _getPatternById(id) {
-    const key = String(id || '');
-    return (this._patternById && this._patternById[key]) || (this.data.patterns || []).find(p => String(p.id) === key) || null;
-  },
-
-  scheduleRenderThumbnails(delay = 0) {
-    if (this._thumbRenderTimer) {
-      clearTimeout(this._thumbRenderTimer);
-      this._thumbRenderTimer = null;
-    }
-    this._thumbRenderTimer = setTimeout(() => {
-      this._thumbRenderTimer = null;
-      this.renderThumbnails();
-    }, delay);
-  },
-
-  renderThumbnails() {
-    const patterns = (this.data.filteredPatterns || []).filter(item => item && item.hasCanvasCover);
-    if (!patterns.length) return;
-    if (!this._renderedThumbKeys) this._renderedThumbKeys = new Set();
-
-    const mode = this.data.viewMode;
-    const pending = patterns.filter(item => !this._renderedThumbKeys.has(this._getThumbRenderKey(item, mode)));
-    this._renderThumbnailBatch(pending, 0, mode);
-  },
-
-  _renderThumbnailBatch(items, startIndex, mode) {
-    if (!items || startIndex >= items.length) return;
-    const batch = items.slice(startIndex, startIndex + THUMB_RENDER_BATCH_SIZE);
-
-    batch.forEach(item => this._renderOneThumbnail(item, mode));
-
-    if (startIndex + THUMB_RENDER_BATCH_SIZE < items.length) {
-      scheduleIdle(() => {
-        this._renderThumbnailBatch(items, startIndex + THUMB_RENDER_BATCH_SIZE, mode);
-      }, 16);
-    }
-  },
-
-  _getThumbRenderKey(item, mode) {
-    const renderData = this._patternRenderDataById && this._patternRenderDataById[String(item.id)];
-    return `${mode}:${item.id}:${item.gridSize}:${(renderData && renderData.updatedAt) || item.updatedAt || item.createdAt || ''}`;
-  },
-
-  _renderOneThumbnail(item, mode) {
-    const renderData = this._patternRenderDataById && this._patternRenderDataById[String(item.id)];
-    if (!renderData || !renderData.mappedPixelData || !renderData.mappedPixelData.length) return;
-    const canvasId = mode === 'thumb' ? '#boxThumbCanvas' + item.id : '#boxListCanvas' + item.id;
-    const renderKey = this._getThumbRenderKey(item, mode);
-    const query = wx.createSelectorQuery();
-    query.select(canvasId)
-      .fields({ node: true, size: true })
-      .exec((res) => {
-        if (!res || !res[0] || !res[0].node) return;
-        const canvas = res[0].node;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-
-        const deviceInfo = wx.getDeviceInfo ? wx.getDeviceInfo() : {};
-        const dpr = Math.min(deviceInfo.pixelRatio || 2, 2);
-        const size = Math.min(res[0].width, res[0].height) || 200;
-        canvas.width = size * dpr;
-        canvas.height = size * dpr;
-        ctx.setTransform ? ctx.setTransform(dpr, 0, 0, dpr, 0, 0) : ctx.scale(dpr, dpr);
-        ctx.imageSmoothingEnabled = false;
-
-        this._drawThumbnailGrid(ctx, renderData, size);
-        this._renderedThumbKeys.add(renderKey);
-      });
-  },
-
-  _drawThumbnailGrid(ctx, renderData, size) {
-    const gridSize = Number(renderData.gridSize || 64);
-    const mappedPixelData = renderData.mappedPixelData || [];
-    const sampleStep = Math.max(1, Math.ceil(gridSize / THUMB_MAX_SAMPLE_GRID));
-    const blockSize = size / Math.ceil(gridSize / sampleStep);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, size, size);
-
-    if (!mappedPixelData.length) return;
-
-    for (let y = 0, sy = 0; y < gridSize; y += sampleStep, sy++) {
-      for (let x = 0, sx = 0; x < gridSize; x += sampleStep, sx++) {
-        const cell = mappedPixelData[y] && mappedPixelData[y][x];
-        if (!cell || cell.isExternal) continue;
-        ctx.fillStyle = cell.hex || ('rgb(' + cell.r + ', ' + cell.g + ', ' + cell.b + ')');
-        ctx.fillRect(sx * blockSize, sy * blockSize, blockSize + 0.5, blockSize + 0.5);
+    const tail = displayed[displayed.length - 1];
+    const remaining = records.filter(row => !shown.has(row.key));
+    // Offset endpoints can receive new records between reads. Hold a new head
+    // for explicit refresh instead of inserting it into the displayed prefix.
+    const afterTail = remaining.filter(row => !tail || library.compare(row, tail) >= 0);
+    const boundary = library.watermark(this._sources);
+    const safe = afterTail.filter(row => row.sortTime > boundary);
+    const appended = safe.slice(0, Math.max(0, target - displayed.length));
+    displayed.push(...appended);
+    this._displayRows = displayed;
+    // A failed first source leaves the complete ordering unknown. Keep the
+    // ordered prefix conservative, but expose explicitly labeled known rows
+    // so a failed optional source cannot hide the user's entire pattern box.
+    const partial = !displayed.length && Object.values(this._sources).some(s => s.error)
+      ? records.slice(0, target) : [];
+    const visible = displayed.length ? displayed : partial;
+    const previousRows = this._rows;
+    const urls = {};
+    for (const row of visible) {
+      const previous = previousRows[row.key];
+      const url = this._thumbnailUrls[row.key];
+      if (!previous || (!url && !previous.thumbnailFailures)
+          || JSON.stringify(previous.grid) !== JSON.stringify(row.grid)) continue;
+      if (url) {
+        urls[row.key] = url;
+        row.thumbnailVersion = previous.thumbnailVersion;
+        row.thumbnailSize = previous.thumbnailSize;
+      }
+      if (previous.thumbnailFailureEpoch === this._epoch) {
+        row.thumbnailFailureEpoch = this._epoch;
+        row.thumbnailFailures = previous.thumbnailFailures;
       }
     }
+    this._thumbnailUrls = urls;
+    this._rows = Object.fromEntries(visible.map(row => [row.key, row]));
+    const patterns = displayed.map(({ grid, ...row }) => row);
+    const partialPatterns = partial.map(({ grid, ...row }) => row);
+    this.setData({ patterns, partialPatterns, hasMore: Object.values(this._sources).some(s => s.hasMore) || afterTail.length > appended.length,
+      refreshAvailable: afterTail.length < remaining.length,
+      loadError: Object.values(this._sources).some(s => s.error) ? '部分记录未加载，点此重试' : '' });
+    this.applyFilter();
   },
+  applyFilter() {
+    const filteredPatterns = library.filter(this.data.patterns.length ? this.data.patterns : this.data.partialPatterns || [], this.data.filter, this.data.keyword)
+      .map(row => {
+        const full = this._rows[row.key];
+        if (full && this.data.thumbnailPixels && full.thumbnailSize
+            && full.thumbnailSize !== thumbnailSize(full, this.data.thumbnailPixels)) delete this._thumbnailUrls[row.key];
+        return Object.assign({}, row, { thumbnailUrl: this._thumbnailUrls[row.key] || '',
+          thumbnailEpoch: this._epoch, thumbnailVersion: full && full.thumbnailVersion || 0 });
+      });
+    this.setData({ filteredPatterns }, () => this.renderThumbnails());
+  },
+  scheduleTaskRefresh(owner, epoch) {
+    clearTimeout(this._pollTimer);
+    const generation = this._pollGeneration = (this._pollGeneration || 0) + 1;
+    const current = () => this.current(owner, epoch) && generation === this._pollGeneration;
+    const pending = [...new Set(this.data.patterns.filter(row => row.needsRefresh && row.taskId).map(row => row.taskId))];
+    if (!current() || !pending.length || Date.now() >= this._pollUntil) return;
+    const queue = (this._pollTaskQueue || []).filter(id => pending.includes(id));
+    this._pollTaskQueue = queue.concat(pending.filter(id => !queue.includes(id)));
+    this._pollTimer = setTimeout(async () => {
+      if (!current()) return;
+      // Refresh displayed IDs, including older pages. Rotate a small batch so
+      // long-running tasks cannot starve later records or flood the service.
+      const ids = this._pollTaskQueue.splice(0, TASK_REFRESH_BATCH);
+      this._pollTaskQueue.push(...ids);
+      const api = request.forOwner(owner, current);
+      const results = await Promise.all(ids.map(async id => {
+        try {
+          const task = await api.get('/ai/task/' + encodeURIComponent(id));
+          if (!task || String(task.taskId) !== id) throw Error('TASK_REFRESH_MISMATCH');
+          return task;
+        } catch (_) { return null; }
+      }));
+      if (!this._destroyed && this._visible && owner === this._owner && !session()) { this.loadPatterns(true); return; }
+      if (!current()) return;
+      const source = this._sources.TASK;
+      const updated = new Map(results.filter(Boolean).map(task => [String(task.taskId), task]));
+      source.rows = source.rows.map(row => updated.get(String(row.taskId)) || row);
+      // Keep page/frontier/error and displayed ordering from the list reads.
+      this._taskRefreshFailed = results.some(task => !task);
+      this.publishRows();
+      if (this._taskRefreshFailed) this.setData({ loadError: '部分任务状态暂未更新，点此重试' });
+      this.scheduleTaskRefresh(owner, epoch);
+    }, 5000);
+  },
+  onLogin() { login.showLogin(() => { if (this._visible && !this._destroyed) this.loadPatterns(true); }); },
+  onCreate() { navigation.open('/pages/convert/convert'); },
+  onOpenBoard() { navigation.open('/pages/draw/draw'); },
+  onFilter(e) { this.setData({ filter: e.currentTarget.dataset.filter }); this.applyFilter(); },
+  onSearchInput(e) { this.setData({ keyword: e.detail.value || '' }); this.applyFilter(); },
+  onClearSearch() { this.setData({ keyword: '' }); this.applyFilter(); },
+  onToggleViewMode() {
+    this.setData({ viewMode: this.data.viewMode === 'thumb' ? 'list' : 'thumb', thumbnailPixels: 0 }, () => this.applyFilter());
+  },
+  onResize() {
+    this._thumbLayout = null;
+    this.setData({ thumbnailPixels: 0 }, () => this.measureThumbnail());
+  },
+  measureThumbnail() {
+    if (!this._visible || this.data.thumbnailPixels || !this.data.filteredPatterns.length
+        || typeof wx.createSelectorQuery !== 'function') return;
+    const measurement = this._thumbLayout = {};
+    const view = this.data.viewMode;
+    wx.createSelectorQuery().in(this).select('.library-thumb').boundingClientRect(rect => {
+      if (!rect || this._thumbLayout !== measurement || this.data.viewMode !== view || !this._visible) return;
+      const pixels = Math.floor(Math.min(rect.width, rect.height) * getDpr());
+      if (pixels > 0) this.setData({ thumbnailPixels: pixels }, () => {
+        if (this._visible && this._thumbLayout === measurement) this.applyFilter();
+      });
+    }).exec();
+  },
+  onRetry() { return this.loadPatterns(this._taskRefreshFailed || this.data.hasMore !== true); },
+  onReachBottom() { return this.loadPatterns(false); },
+  onPullDownRefresh() {
+    if (this._refreshWork) return this._refreshWork;
+    const refreshEpoch = ++this._refreshEpoch;
+    this.setData({ refreshing: true });
+    const work = this.loadPatterns(true).finally(() => {
+      if (this._refreshEpoch !== refreshEpoch) return;
+      this._refreshWork = null;
+      if (!this._destroyed) this.setData({ refreshing: false });
+      wx.stopPullDownRefresh();
+    });
+    this._refreshWork = work;
+    return work;
+  },
+  item(e) { return this._owner === session() ? this._rows[e.currentTarget.dataset.key] : null; },
+  currentThumbnail(e) {
+    const { key, src, epoch, version } = e.currentTarget.dataset;
+    const full = this._rows[key];
+    if (!full || !this.current(this._owner, Number(epoch)) || !src || this._thumbnailUrls[key] !== src
+        || (full.thumbnailVersion || 0) !== Number(version)) return null;
+    return full;
+  },
+  onThumbnailLoad(e) {
+    const full = this.currentThumbnail(e);
+    if (full) full.thumbnailFailures = 0;
+  },
+  onThumbnailError(e) {
+    const full = this.currentThumbnail(e);
+    if (!full) return;
+    full.thumbnailFailures = (full.thumbnailFailureEpoch === this._epoch ? full.thumbnailFailures : 0) + 1;
+    full.thumbnailFailureEpoch = this._epoch;
+    delete this._thumbnailUrls[full.key];
+    this.applyFilter();
+  },
+  onItemTap(e) {
+    const row = this.item(e); if (!row) return;
+    if (row.kind === 'DRAFT') navigation.open('/pages/draw/draw?draftId=' + encodeURIComponent(row.id));
+    else if (row.kind === 'HISTORY' && row.boxId && !row.ai) navigation.open('/pages/preview/preview?historyId=' + encodeURIComponent(row.id) + '&sourceType=HISTORY');
+    else if (row.boxId) navigation.open('/pages/' + (this.data.filter === 'focus' ? 'focus-mode/focus-mode' : 'preview/preview') + '?boxId=' + encodeURIComponent(row.boxId));
+    else if (row.kind === 'TASK' || row.ai && row.taskId) navigation.open('/pages/' + (row.running || row.failed ? 'generating/generating' : 'ai-result/ai-result') + '?taskId=' + encodeURIComponent(row.taskId));
+    else navigation.open('/pages/preview/preview?historyId=' + encodeURIComponent(row.id) + '&sourceType=HISTORY');
+  },
+  onMore(e) {
+    const row = this.item(e); if (!row) return;
+    if (row.kind === 'TASK' && (!row.historyId || row.running)) { this.onItemTap(e); return; }
+    const owner = session(), epoch = this._epoch;
+    const actions = row.kind === 'BOX' ? [row.favorite ? '取消收藏' : '收藏', '改名', '删除']
+      : row.kind === 'DRAFT' ? ['改名', '删除'] : ['查看结果', '删除'];
+    wx.showActionSheet({ itemList: actions, success: result => {
+      if (!this.current(owner, epoch)) return;
+      const action = actions[result.tapIndex];
+      if (action === '改名') this.rename(row, owner, epoch);
+      else if (action === '删除') this.remove(row, owner, epoch);
+      else if (action === '查看结果') this.onItemTap(e);
+      else this.favorite(row, owner, epoch);
+    } });
+  },
+  async favorite(row, owner, epoch) {
+    try {
+      await request.forOwner(owner, () => this.current(owner, epoch)).put('/box/favorite', { boxId: row.id, isFavorite: !row.favorite });
+      if (this.current(owner, epoch)) {
+        const source = this._sources.BOX;
+        source.rows = source.rows.map(item => String(item.id) === row.id ? Object.assign({}, item, { isFavorite: !row.favorite }) : item);
+        this.publishRows();
+      }
+    } catch (_) { if (this._syncExpiredLibrary(owner)) return; if (this.current(owner, epoch)) wx.showToast({ title: '收藏未完成，请重试', icon: 'none' }); }
+  },
+  rename(row, owner, epoch) {
+    // Old history records have no rename endpoint; save first through their result page.
+    if (row.kind === 'HISTORY') { wx.showToast({ title: '打开结果并保存后可改名', icon: 'none' }); return; }
+    wx.showModal({ title: '修改名称', editable: true, placeholderText: row.name, success: async result => {
+      if (!result.confirm || !this.current(owner, epoch)) return;
+      const name = String(result.content || '').trim();
+      if (!name) return;
+      try {
+        await request.forOwner(owner, () => this.current(owner, epoch)).put('/' + row.kind.toLowerCase() + '/rename', { id: row.id, name });
+        if (this.current(owner, epoch)) this.loadPatterns(true);
+      } catch (_) { if (this._syncExpiredLibrary(owner)) return; if (this.current(owner, epoch)) wx.showToast({ title: '改名失败，请重试', icon: 'none' }); }
+    } });
+  },
+  remove(row, owner, epoch) {
+    wx.showModal({ title: '删除这条记录？', content: '仅删除当前记录，其他独立版本会保留。', confirmText: '删除', success: async result => {
+      if (!result.confirm || !this.current(owner, epoch)) return;
+      try {
+        const kind = row.kind === 'TASK' ? 'history' : row.kind.toLowerCase();
+        const id = row.kind === 'TASK' ? row.historyId : row.id;
+        if (!id || row.running) return;
+        await request.forOwner(owner, () => this.current(owner, epoch)).delete('/' + kind + '/delete/' + encodeURIComponent(id));
+        if (this.current(owner, epoch)) this.loadPatterns(true);
+      } catch (_) { if (this._syncExpiredLibrary(owner)) return; if (this.current(owner, epoch)) wx.showToast({ title: '删除失败，请重试', icon: 'none' }); }
+    } });
+  },
+  renderThumbnails() {
+    this.measureThumbnail();
+    clearTimeout(this._thumbTimer);
+    const { exportCanvasToTempFilePath } = require('../../utils/canvas2d/export');
+    const owner = this._owner, epoch = this._epoch;
+    const generation = this._thumbGeneration = (this._thumbGeneration || 0) + 1;
+    const current = () => this.current(owner, epoch) && generation === this._thumbGeneration;
+    let index = 0;
+    const rows = this.data.filteredPatterns.filter(row => row.hasGrid && !row.thumbnailUrl);
+    const batch = () => {
+      if (!current()) return;
+      rows.slice(index, index + 4).forEach(row => {
+        this.createSelectorQuery().select('#thumb_' + row.canvasId).fields({ node: true, size: true }).exec(async result => {
+          if (!current()) return;
+          const field = result && result[0], full = this._rows[row.key];
+          if (!field || !field.node || !full || !full.grid.length) return;
+          if (full.thumbnailFailureEpoch === epoch && full.thumbnailFailures >= 2) return;
+          const canvas = field.node;
+          const longest = Math.max(full.width, full.height);
+          const size = thumbnailSize(full, this.data.thumbnailPixels);
+          let context;
+          try {
+            context = canvas.getContext('2d');
+            if (!context) return;
+            canvas.width = size;
+            canvas.height = size;
+          } catch (_) {
+            // Keep the card openable if its offscreen canvas is unavailable.
+            return;
+          }
+          context.fillStyle = '#FFFDF7'; context.fillRect(0, 0, size, size);
+          const scale = size / longest;
+          const dx = (size - full.width * scale) / 2, dy = (size - full.height * scale) / 2;
+          full.grid.forEach((line, y) => line.forEach((cell, x) => {
+            if (!cell || cell.isTransparent || cell.transparent || cell.isExternal || cell.id === 0 || cell.id === '0') return;
+            const hex = typeof cell === 'string' ? cell : cell.hex;
+            const color = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex : ['r', 'g', 'b'].every(k => Number.isFinite(cell[k])) ? 'rgb(' + cell.r + ',' + cell.g + ',' + cell.b + ')' : '';
+            if (!color) return;
+            // Shared edges also preserve transparent gaps in oversized legacy grids.
+            const left = Math.round(dx + x * scale), top = Math.round(dy + y * scale);
+            const right = Math.round(dx + (x + 1) * scale), bottom = Math.round(dy + (y + 1) * scale);
+            context.fillStyle = color; context.fillRect(left, top, right - left, bottom - top);
+          }));
+          // Static library covers must participate in normal scrolling and tab
+          // layering. The drawing canvas stays outside the visible viewport.
+          try {
+            const path = await exportCanvasToTempFilePath(canvas,
+              { width: size, height: size, fileType: 'png', maxRetry: 0, timeout: 2000 }, this);
+            if (!current() || this._rows[row.key] !== full) return;
+            if (this.data.thumbnailPixels && size !== thumbnailSize(full, this.data.thumbnailPixels)) return;
+            if (!path) throw Error('EMPTY_THUMBNAIL_PATH');
+            this._thumbnailUrls[row.key] = path;
+            full.thumbnailSize = size;
+            full.thumbnailVersion = generation;
+            const position = this.data.filteredPatterns.findIndex(item => item.key === row.key);
+            if (position >= 0) {
+              const prefix = 'filteredPatterns[' + position + ']';
+              this.setData({ [prefix + '.thumbnailUrl']: path, [prefix + '.thumbnailVersion']: generation });
+            }
+          } catch (_) {
+            if (current() && this._rows[row.key] === full && full.thumbnailFailureEpoch === epoch) {
+              full.thumbnailFailures = 2;
+            }
+          }
+        });
+      });
+      index += 4;
+      if (index < rows.length) this._thumbTimer = setTimeout(batch, 16);
+    };
+    this._thumbTimer = setTimeout(batch, 30);
+  }
 });

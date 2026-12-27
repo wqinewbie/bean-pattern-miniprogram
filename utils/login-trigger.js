@@ -18,7 +18,7 @@ function showLogin(callback) {
   }
 
   // fallback: 跳转到首页（首页的 onShow 会弹出登录弹窗）
-  wx.switchTab({ url: '/pages/index/index' });
+  wx.navigateTo({ url: '/pages/index/index' });
 }
 
 function hideLogin() {

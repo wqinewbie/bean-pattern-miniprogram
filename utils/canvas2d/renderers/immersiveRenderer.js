@@ -3,6 +3,7 @@
  * 双层架构：基础层（格子 + 坐标轴）+ 文字层（色号）
  * 缩放/平移通过 Canvas 变换实现，不走 CSS transform
  */
+const { createCellRects } = require('../cellRects');
 
 /**
  * 绘制坐标轴框架
@@ -12,15 +13,17 @@ function drawCoordinateFrame(ctx, options) {
   const width = Number(options.width) || 0;
   const height = Number(options.height) || 0;
   const gridSize = Number(options.gridSize) || 0;
+  const cols = Number(options.gridWidth) || gridSize;
+  const rows = Number(options.gridHeight) || gridSize;
   const inset = Number(options.inset) || 0;
-  if (!width || !height || !gridSize || !inset) return;
+  if (!width || !height || !cols || !rows || !inset) return;
 
   const totalWidth = width + inset * 2;
   const totalHeight = height + inset * 2;
-  const cellW = width / gridSize;
-  const cellH = height / gridSize;
-  const line = Math.max(0.5, Math.min(1, inset * 0.08));
-  const dpr = Math.max(1, Number(options.dpr) || 1);
+  const cellW = width / cols;
+  const cellH = height / rows;
+  const scale = Math.max(0.1, Number(options.viewScale) || 1);
+  const line = Math.max(0.5, Math.min(1, inset * scale * 0.08)) / scale;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -32,11 +35,13 @@ function drawCoordinateFrame(ctx, options) {
   ctx.fillRect(inset + width, inset, inset, height);
 
   ctx.fillStyle = '#FFEBB5';
-  for (let i = 0; i <= gridSize; i++) {
+  for (let i = 0; i <= cols; i++) {
     const x = inset + i * cellW;
     ctx.fillRect(x, 0, line, inset);
     ctx.fillRect(x, inset + height, line, inset);
 
+  }
+  for (let i = 0; i <= rows; i++) {
     const y = inset + i * cellH;
     ctx.fillRect(0, y, inset, line);
     ctx.fillRect(inset + width, y, inset, line);
@@ -52,39 +57,42 @@ function drawCoordinateFrame(ctx, options) {
   ctx.fillRect(inset + width - line, inset, line, height);
 
   const labelCellSize = Math.max(1, Math.min(inset, cellW, cellH));
-  const visualCell = labelCellSize;
-  const digitCount = String(gridSize).length;
+  const visualCell = labelCellSize * scale;
+  const digitCount = String(Math.max(cols, rows)).length;
   const maxByCell = visualCell * 0.44;
   const maxByLength = visualCell / Math.max(1.4, digitCount * 0.82);
   const visualFontSize = Math.max(5, Math.min(10, maxByCell, maxByLength));
-  let fontSize = Math.max(1, Math.round(visualFontSize * 4) / 4);
+  let fontSize = visualFontSize / scale;
 
   ctx.fillStyle = '#A1887F';
   ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const maxLabelWidth = Math.max(1, labelCellSize * 0.84);
-  const maxLabelHeight = Math.max(1, labelCellSize * 0.68);
-  const maxLabel = String(gridSize);
+  const maxLabelWidth = labelCellSize * 0.84;
+  const maxLabelHeight = labelCellSize * 0.68;
+  const maxLabel = String(Math.max(cols, rows));
   const measuredWidth = ctx.measureText ? ctx.measureText(maxLabel).width : 0;
   if (measuredWidth > maxLabelWidth || fontSize > maxLabelHeight) {
     const widthRatio = measuredWidth > 0 ? maxLabelWidth / measuredWidth : 1;
     const heightRatio = maxLabelHeight / fontSize;
-    fontSize = Math.max(1, Math.floor(fontSize * Math.min(widthRatio, heightRatio) * 4) / 4);
+    fontSize *= Math.min(widthRatio, heightRatio);
     ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
   }
 
   const halfInset = inset / 2;
-  for (let i = 1; i <= gridSize; i++) {
+  for (let i = 1; i <= cols; i++) {
     const label = String(i);
     const x = inset + (i - 0.5) * cellW;
-    const y = inset + (i - 0.5) * cellH;
     const labelLeft = inset + (i - 1) * cellW;
-    const labelTop = inset + (i - 1) * cellH;
 
     fillClippedText(ctx, label, x, halfInset, labelLeft, 0, cellW, inset);
     fillClippedText(ctx, label, x, inset + height + halfInset, labelLeft, inset + height, cellW, inset);
+  }
+  for (let i = 1; i <= rows; i++) {
+    const label = String(i);
+    const y = inset + (i - 0.5) * cellH;
+    const labelTop = inset + (i - 1) * cellH;
     fillClippedText(ctx, label, halfInset, y, 0, labelTop, inset, cellH);
     fillClippedText(ctx, label, inset + width + halfInset, y, inset + width, labelTop, inset, cellH);
   }
@@ -103,7 +111,7 @@ function fillClippedText(ctx, text, x, y, clipX, clipY, clipW, clipH) {
 }
 
 /**
- * 计算格内文字配置（与画板 boardRenderer.getCellCodeConfig 一致，含 viewScale）
+ * 按显示像素计算文字，再换算回 Canvas 的局部坐标。
  */
 function getCellCodeConfig(cellSize, viewScale, maxCodeLength) {
   const scale = Math.max(Number(viewScale) || 1, 0.1);
@@ -113,7 +121,8 @@ function getCellCodeConfig(cellSize, viewScale, maxCodeLength) {
   const maxByCell = visualCell * 0.58;
   const maxByLength = visualCell / Math.max(1.2, maxCodeLength * 0.62);
   const visualFontSize = Math.max(4.5, Math.min(targetVisualFontSize, maxByCell, maxByLength));
-  const fontSize = Math.max(1, Math.round((visualFontSize / scale) * 4) / 4);
+  // A local 1px minimum becomes 24px at the largest zoom and overflows the cell.
+  const fontSize = visualFontSize / scale;
   return { show, fontSize, visualFontSize };
 }
 
@@ -127,21 +136,23 @@ function drawImmersiveBase(ctx, options) {
   const {
     width, height, gridSize, gridData,
     highlightId = null, completedMap = {}, contrast = 50,
-    boardInset = 0
+    boardInset = 0, viewScale = 1
   } = options;
 
-  const cellSize = width / gridSize;
+  const cols = Number(options.gridWidth) || gridSize, rows = Number(options.gridHeight) || gridSize;
+  const cellSize = width / cols;
   const dimAlpha = Math.max(0.15, (100 - contrast) / 100 * 0.65);
   const hasFocus = !!highlightId;
   const originX = boardInset || 0;
   const originY = boardInset || 0;
+  const cellRect = createCellRects(ctx, cellSize, originX, originY);
 
   if (originX > 0 || originY > 0) {
-    drawCoordinateFrame(ctx, { width, height, gridSize, inset: originX });
+    drawCoordinateFrame(ctx, { width, height, gridSize, gridWidth: cols, gridHeight: rows, inset: originX, viewScale });
   }
 
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
       const cell = gridData[y] ? gridData[y][x] : null;
       if (!cell) continue;
 
@@ -149,10 +160,8 @@ function drawImmersiveBase(ctx, options) {
       const focused = !hasFocus || id === highlightId;
       ctx.globalAlpha = focused ? 1 : dimAlpha;
 
-      const px = originX + x * cellSize;
-      const py = originY + y * cellSize;
       ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(px, py, cellSize, cellSize);
+      ctx.fillRect(...cellRect(x, y));
     }
   }
 
@@ -174,7 +183,8 @@ function drawImmersiveText(ctx, options) {
     viewScale = 1
   } = options;
 
-  const cellSize = width / gridSize;
+  const cols = Number(options.gridWidth) || gridSize, rows = Number(options.gridHeight) || gridSize;
+  const cellSize = width / cols;
   const hasFocus = !!highlightId;
   const originX = boardInset || 0;
   const originY = boardInset || 0;
@@ -184,8 +194,8 @@ function drawImmersiveText(ctx, options) {
 
   let maxCodeLength = 2;
   if (mode === 'colorId') {
-    for (let y = 0; y < gridSize; y++) {
-      for (let x = 0; x < gridSize; x++) {
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
         const cell = gridData[y] ? gridData[y][x] : null;
         if (cell && cell.id) {
           maxCodeLength = Math.max(maxCodeLength, String(cell.id).length);
@@ -201,8 +211,8 @@ function drawImmersiveText(ctx, options) {
   ctx.textBaseline = 'middle';
   ctx.imageSmoothingEnabled = false;
 
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
       const cell = gridData[y] ? gridData[y][x] : null;
       if (!cell) continue;
 
@@ -246,16 +256,21 @@ function drawImmersiveGridLines(ctx, options) {
   const { width, height, gridSize, boardInset = 0, gridData } = options;
   const originX = boardInset || 0;
   const originY = boardInset || 0;
-  const cellSize = width / gridSize;
-  const lineWidth = Math.max(0.3, cellSize * 0.04);
+  const cols = Number(options.gridWidth) || gridSize, rows = Number(options.gridHeight) || gridSize;
+  const cellSize = width / cols;
+  const scale = Math.max(0.1, Number(options.viewScale) || 1);
+  const lineWidth = Math.max(0.3, Math.min(1, cellSize * scale * 0.04)) / scale;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = '#BDBDBD';
 
-  for (let i = 0; i <= gridSize; i++) {
+  for (let i = 0; i <= cols; i++) {
     const pos = originX + i * cellSize;
     ctx.fillRect(pos - lineWidth / 2, originY, lineWidth, height);
+  }
+  for (let i = 0; i <= rows; i++) {
+    const pos = originY + i * cellSize;
     ctx.fillRect(originX, pos - lineWidth / 2, width, lineWidth);
   }
 

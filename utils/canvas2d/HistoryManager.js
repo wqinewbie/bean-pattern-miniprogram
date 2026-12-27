@@ -69,7 +69,9 @@ class HistoryManager {
       const ps = state.pixelSnapshot;
       cloned.pixelSnapshot = {
         gridSize: ps.gridSize,
+        gridRows: ps.gridRows || ps.gridSize,
         palette: Array.isArray(ps.palette) ? [...ps.palette] : [],
+        ...(ps.labelOverrides && { labelOverrides: { ...ps.labelOverrides } }),
         indices: ps.indices ? new Uint16Array(ps.indices) : new Uint16Array(0)
       };
     }

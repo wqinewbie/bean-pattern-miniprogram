@@ -1,207 +1,83 @@
 <view class="vip-page">
-  <!-- 安全区域占位 -->
-  <view style="height: {{statusBarHeight}}px; width: 100%;"></view>
-
-  <!-- 顶部导航 -->
-  <view class="nav-bar">
-    <view class="nav-back" bindtap="onBack"><text class="nav-back-icon">←</text></view>
-    <view class="nav-tabs">
-      <view class="nav-tab {{vipTab==='vip'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="vip">会员卡</view>
-      <view class="nav-tab {{vipTab==='cards'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="cards">次卡</view>
-      <view class="nav-tab {{vipTab==='orders'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="orders">订单记录</view>
-    </view>
-    <view style="width:72rpx"></view>
+  <page-nav-bar title="我的积分" bind:back="onBack" />
+  <view class="nav-tabs">
+    <view class="nav-tab {{vipTab==='credits'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="credits" role="tab" aria-selected="{{vipTab==='credits'}}">积分余额</view>
+    <view class="nav-tab {{vipTab==='orders'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="orders" role="tab" aria-selected="{{vipTab==='orders'}}">订单记录</view>
   </view>
-
-  <!-- 滚动内容 -->
-  <scroll-view scroll-y class="scroll-body">
-
-    <!-- 会员卡 Tab -->
-    <view wx:if="{{vipTab==='vip'}}" class="tab-content">
-      <!-- 顶部 Banner -->
-      <view class="hero-banner">
-        <view class="hero-crown">👑</view>
-        <text class="hero-title">{{isVip ? '您已是至尊魔法会员' : '开通至尊特权'}}</text>
-        <text class="hero-sub">{{isVip ? '享受所有特权，无限制使用' : '纯净无广告·AI生图次数·定制化水印'}}</text>
+  <scroll-view scroll-y class="scroll-body" bindscrolltolower="onOrdersScrollToLower">
+    <view wx:if="{{vipTab==='credits'}}" class="tab-content">
+      <view wx:if="{{creditWallet.billingMode!=='AI_PASS'}}" class="credit-wallet-card">
+        <text class="credit-card-title">我的积分</text>
+        <block wx:if="{{creditWallet}}">
+          <text class="credit-balance">{{creditWallet.availableCredits}} <text class="credit-unit">可用{{creditWallet.unitName}}</text></text>
+          <text class="credit-detail">冻结中 {{creditWallet.frozenCredits}} {{creditWallet.unitName}}</text>
+        </block>
+        <text wx:else class="credit-detail">余额尚未读取</text>
+        <text wx:if="{{walletError}}" class="credit-error">{{walletError}}</text>
+        <text class="credit-detail">当前积分余额包含赠送积分。</text>
       </view>
-
-      <!-- 套餐选择 -->
-      <view class="plans-zone">
-        <view
-          wx:for="{{vipPackages}}"
-          wx:key="id"
-          class="plan-item {{selectedVipId===item.id?'plan-item--active':''}} {{item.soldOut?'plan-item--disabled':''}}"
-          bindtap="onSelectVipPlan"
-          data-id="{{item.id}}"
-        >
-          <view wx:if="{{item.soldOut}}" class="plan-disabled-tag">已达上限</view>
-          <view wx:elif="{{item.tag}}" class="plan-tag">{{item.tag}}</view>
-          <text class="plan-name">{{item.name}}</text>
-          <view class="plan-price-row">
-            <text class="plan-unit">¥</text>
-            <text class="plan-price">{{item.price}}</text>
+      <view wx:if="{{creditWallet.billingMode==='AI_PASS' || aiPassPack || aiPassOrders.length || aiPassMessage}}" class="credit-note">
+        <text class="credit-card-title">AI 生成次数</text>
+        <text wx:if="{{creditWallet.billingMode==='AI_PASS'}}" class="credit-detail">可用 {{creditWallet.availableCredits}} 次，待结算 {{creditWallet.frozenCredits}} 次</text>
+        <text wx:if="{{creditWallet.billingMode==='AI_PASS'}}" class="credit-detail">确认生成后预占 1 次。参考图生成成功后结算，确认失败后解除预占。可用次数以此处余额为准。</text>
+        <view wx:if="{{aiPassPack}}" class="credit-package">
+          <view><text class="credit-card-title">{{aiPassPack.name}}</text><text class="credit-detail">{{aiPassPack.passes}} 次 · ¥{{aiPassPack.price}}</text></view>
+          <button size="mini" bindtap="onAiPassCreate" disabled="{{aiPassBusy || aiPassLoading || aiPassCreationBlocked}}">创建订单</button>
+        </view>
+        <text wx:if="{{aiPassPack && aiPassCreationBlocked && !aiPassLoading}}" class="credit-detail">请先查看待处理的原订单，必要时刷新结果。核对完成前请勿重复付款。</text>
+        <text wx:if="{{aiPassMessage}}" class="credit-detail" role="status">{{aiPassMessage}}</text>
+        <view wx:for="{{aiPassOrders}}" wx:key="orderNo" class="credit-package ai-pass-order">
+          <view><text class="credit-card-title">{{item.name}} · ¥{{item.price}}</text>
+            <text class="credit-detail">{{item.passes}} 次 · {{item.label}}</text>
+            <text class="credit-detail" selectable>订单号 {{item.orderNo}}</text>
           </view>
-          <text class="plan-original">¥{{item.originalPrice}}</text>
-          <text class="plan-limit">{{item.remainingPurchaseCount === null || item.remainingPurchaseCount === undefined ? '不限购' : ('剩余可购' + item.remainingPurchaseCount + '次')}}</text>
-          <view wx:if="{{selectedVipId===item.id}}" class="plan-check">✓</view>
+          <view class="ai-pass-actions">
+            <button wx:if="{{item.canOpen}}" size="mini" data-order="{{item.orderNo}}" bindtap="onAiPassPay" disabled="{{aiPassBusy || aiPassLoading}}">继续支付</button>
+            <button size="mini" data-order="{{item.orderNo}}" bindtap="onAiPassRefresh" disabled="{{aiPassBusy || aiPassLoading}}">刷新结果</button>
+          </view>
         </view>
+        <button wx:if="{{aiPassHasMore}}" class="credit-refresh" bindtap="onAiPassMore" disabled="{{aiPassLoading || aiPassBusy}}">更多订单</button>
+        <button wx:elif="{{aiPassMessage && !aiPassOrders.length}}" class="credit-refresh" bindtap="onAiPassReload" disabled="{{aiPassLoading || aiPassBusy}}">刷新 AI 次数订单</button>
       </view>
-
-      <!-- 优惠券选择 -->
-      <view class="coupon-zone" wx:if="{{availableCoupons.length > 0}}">
-        <view class="coupon-label">选择优惠券</view>
-        <app-select custom-class="vip-dropdown" active-color="#FFD54F" value="{{selectedCouponIndex}}" title="{{selectedCouponDescription}}" options="{{couponOptionsSelect}}" bind:change="onCouponDropdownChange" />
+      <view wx:if="{{creditWallet.billingMode!=='AI_PASS'}}" class="credit-note">
+        <text class="credit-card-title">积分怎样使用</text>
+        <text class="credit-detail">选择风格后先查看本次积分，确认生成才冻结；AI 参考图成功后结算，生成失败则释放冻结积分。</text>
+        <text class="credit-detail">充值暂未开放；以下套餐与价格仅供参考，以上线时为准。</text>
+        <text wx:if="{{creditsPerYuan}}" class="credit-detail">参考兑换比例：1 元 = {{creditsPerYuan}} {{creditUnitName}}。实际到账以订单详情为准。</text>
       </view>
-
-      <!-- 权益对比表 -->
-      <view class="privilege-table">
-        <view class="privilege-header">
-          <text class="privilege-col-title">魔法特权对比</text>
-          <text class="privilege-col">普通学员</text>
-          <text class="privilege-col privilege-col-vip">至尊会员</text>
-        </view>
-        <view wx:for="{{privileges}}" wx:key="name" class="privilege-row">
-          <text class="privilege-col-title">{{item.name}}</text>
-          <text class="privilege-col">{{item.normal}}</text>
-          <text class="privilege-col privilege-col-vip">{{item.vip}}</text>
-        </view>
+      <button class="credit-refresh" bindtap="loadCreditCenter" loading="{{creditLoading}}" disabled="{{creditLoading}}">{{creditWallet.billingMode==='AI_PASS' ? '刷新生成次数' : '刷新积分余额'}}</button>
+      <text wx:if="{{creditError}}" class="credit-error">{{creditError}}</text>
+      <button wx:if="{{!loggedIn}}" class="bp-primary" bindtap="onAccountLogin">登录后查看积分</button>
+      <button wx:if="{{creditWallet.billingMode!=='AI_PASS'}}" class="catalog-toggle" bindtap="onToggleCatalog">{{showCatalog ? '收起套餐参考信息' : '查看套餐参考信息（暂未开放）'}}</button>
+      <block wx:if="{{showCatalog}}"><view class="credit-package" wx:for="{{creditPackages}}" wx:key="packageCode">
+        <view><text class="credit-card-title">{{item.name}}</text><text class="credit-detail">{{item.credits}} {{creditUnitName}}</text></view>
+        <view class="credit-package-price"><text>¥{{item.priceLabel}}</text><text class="credit-detail">套餐草案</text></view>
+      </view>
+      </block><view class="credit-note">
+        <text class="credit-detail">AI 生成结果仅供参考，可能与原图存在差异。</text>
+        <text class="credit-detail">可选体验图纸转换失败，不影响已成功生成的 AI 参考图结算。</text>
       </view>
     </view>
-
-    <!-- 次卡 Tab -->
-    <view wx:if="{{vipTab==='cards'}}" class="tab-content">
-      <!-- 顶部 Banner -->
-      <view class="cards-banner">
-        <text class="cards-banner-title">✨ AI魔法次卡</text>
-        <text class="cards-banner-sub">灵活充值，即充即用，永不过期</text>
-        <view wx:if="{{isVip}}" class="cards-vip-tip">
-          <text class="cards-vip-text">至尊会员购买次卡专享 8折 优惠</text>
-        </view>
-      </view>
-
-      <!-- 次卡选择 -->
-      <view class="plans-zone">
-        <view
-          wx:for="{{cardPackages}}"
-          wx:key="id"
-          class="plan-item {{selectedCardId===item.id?'plan-item--active':''}} {{item.soldOut?'plan-item--disabled':''}}"
-          bindtap="onSelectCardPlan"
-          data-id="{{item.id}}"
-        >
-          <view wx:if="{{item.soldOut}}" class="plan-disabled-tag">已达上限</view>
-          <view wx:elif="{{item.tag}}" class="plan-tag">{{item.tag}}</view>
-          <text class="plan-name">{{item.name}}</text>
-          <!-- 会员价（会员且有会员价时显示） -->
-          <view wx:if="{{isVip && item.isVipPrice}}" class="plan-price-row plan-price-row--vip">
-            <text class="plan-vip-tag">会员价</text>
-            <text class="plan-unit">¥</text>
-            <text class="plan-price plan-price--vip">{{item.isVipPrice}}</text>
-          </view>
-          <!-- 普通价 -->
-          <view class="plan-price-row">
-            <text class="plan-unit">¥</text>
-            <text class="plan-price {{isVip && item.isVipPrice ? 'plan-price--strikethrough' : ''}}">{{item.price}}</text>
-            <text wx:if="{{isVip && item.isVipPrice}}" class="plan-regular-label">原价</text>
-          </view>
-          <text wx:if="{{!isVip || !item.isVipPrice}}" class="plan-original">¥{{item.originalPrice}}</text>
-          <text class="plan-limit">{{item.remainingPurchaseCount === null || item.remainingPurchaseCount === undefined ? '不限购' : ('剩余可购' + item.remainingPurchaseCount + '次')}}</text>
-          <view wx:if="{{selectedCardId===item.id}}" class="plan-check">✓</view>
-        </view>
-      </view>
-
-      <!-- 优惠券选择 -->
-      <view class="coupon-zone" wx:if="{{availableCoupons.length > 0}}">
-        <view class="coupon-label">选择优惠券</view>
-        <app-select custom-class="vip-dropdown" active-color="#FFD54F" value="{{selectedCouponIndex}}" title="{{selectedCouponDescription}}" options="{{couponOptionsSelect}}" bind:change="onCouponDropdownChange" />
-      </view>
-
-      <!-- 次卡说明 -->
-      <view class="cards-notice">
-        <text class="notice-item">· 购买成功后，魔法次数即刻到账，次卡不区分使用期限，但建议及时使用。</text>
-        <text class="notice-item">· 多次购买次卡，AI魔法次数可无限叠加。</text>
-        <text class="notice-item">· 次卡购买 7 天内未使用可申请退款；已使用或超时除特殊原因外不支持退款。</text>
-      </view>
-
-      <!-- 权益对比表 -->
-      <view class="privilege-table">
-        <view class="privilege-header">
-          <text class="privilege-col-title">魔法特权对比</text>
-          <text class="privilege-col">普通学员</text>
-          <text class="privilege-col privilege-col-vip">至尊会员</text>
-        </view>
-        <view wx:for="{{privileges}}" wx:key="name" class="privilege-row">
-          <text class="privilege-col-title">{{item.name}}</text>
-          <text class="privilege-col">{{item.normal}}</text>
-          <text class="privilege-col privilege-col-vip">{{item.vip}}</text>
-        </view>
-      </view>
-    </view>
-
-    <!-- 订单记录 Tab -->
     <view wx:if="{{vipTab==='orders'}}" class="tab-content">
-      <!-- 提示 -->
-      <view class="orders-tip">
-        <text class="orders-tip-icon">ℹ️</text>
-        <text class="orders-tip-text">赠送类型（含活动附赠、任务奖励等）属于额外发放权益，无法进行售后退款。</text>
-      </view>
-
-      <!-- 订单列表 -->
+      <view class="orders-tip"><text class="orders-tip-text">此处展示历史会员和套餐订单。AI 生成次数订单可在「积分余额」查看。</text></view>
+      <button class="credit-refresh" bindtap="onRefreshOrders" loading="{{ordersLoading}}" disabled="{{ordersLoading}}">刷新订单</button>
+      <text wx:if="{{ordersError}}" class="credit-error">{{ordersError}}</text>
       <view class="orders-list">
-        <view wx:if="{{orders.length===0}}" class="orders-empty">暂无订单记录</view>
+        <view wx:if="{{ordersLoaded && !orders.length && !ordersLoading}}" class="orders-empty">暂无订单记录</view>
         <view wx:for="{{orders}}" wx:key="id" class="order-item">
-          <view class="order-header">
-            <view class="order-type">
-              <text wx:if="{{item.type==='次卡'}}" class="order-type-icon">✨</text>
-              <text wx:if="{{item.type==='会员卡'}}" class="order-type-icon">👑</text>
-              <text wx:if="{{item.type==='赠送'}}" class="order-type-icon">🎁</text>
-              <text class="order-type-name">{{item.type}}</text>
-            </view>
-            <text class="order-status {{item.status==='支付成功'?'order-status-success':item.status==='赠送'?'order-status-gift':'order-status-pending'}}">{{item.status}}</text>
-          </view>
+          <view class="order-header"><text class="order-type-name">{{item.type}}</text><text class="order-status">{{item.status}}</text></view>
           <view class="order-detail">
-            <view class="order-row">
-              <text class="order-label">套餐详情</text>
-              <text class="order-value">{{item.detail}}</text>
-            </view>
-            <view class="order-row">
-              <text class="order-label">有效期限</text>
-              <text class="order-value">{{item.validity}}</text>
-            </view>
-            <view class="order-row">
-              <text class="order-label">{{item.type==='赠送'?'获取时间':'支付时间'}}</text>
-              <text class="order-value">{{item.time}}</text>
-            </view>
+            <view class="order-row"><text class="order-label">套餐详情</text><text class="order-value">{{item.detail}}</text></view>
+            <view class="order-row"><text class="order-label">有效期限</text><text class="order-value">{{item.validity}}</text></view>
+            <view class="order-row"><text class="order-label">创建时间</text><text class="order-value">{{item.time}}</text></view>
           </view>
-          <view class="order-footer">
-            <text class="order-label">实付金额</text>
-            <text class="order-amount">¥{{item.amount}}</text>
-          </view>
+          <view class="order-footer"><text class="order-label">实付金额</text><text class="order-amount">¥{{item.amount}}</text></view>
         </view>
       </view>
-
-      <text class="orders-footnote">仅展示近半年的订单记录</text>
+      <text class="orders-footnote">订单记录和到账状态以最新查询结果为准</text>
     </view>
-
-    <view style="height:200rpx"></view>
+    <view class="bottom-space"></view>
   </scroll-view>
-
-  <!-- 底部操作栏（会员卡和次卡 Tab） -->
-  <view wx:if="{{vipTab!=='orders'}}" class="pay-bar">
-    <view class="pay-price-info">
-      <text class="pay-label">应付金额</text>
-      <view class="pay-amount-row">
-        <text wx:if="{{discountedPrice > 0}}" class="pay-original-price">¥{{currentPrice}}</text>
-        <text class="pay-unit">¥</text>
-        <text class="pay-amount">{{discountedPrice > 0 ? discountedPrice : currentPrice}}</text>
-      </view>
-      <text wx:if="{{vipTab==='cards' && selectedCardHasVipPrice}}" class="pay-vip-tip">已享会员专属折扣</text>
-      <text wx:if="{{discountedPrice > 0}}" class="pay-coupon-tip">已使用优惠券</text>
-    </view>
-    <view class="pay-btn {{isPaying?'pay-btn--loading':''}} {{(!selectedVipId && vipTab==='vip') || (!selectedCardId && vipTab==='cards') ? 'pay-btn--disabled' : ''}}" bindtap="onPay">
-      <text wx:if="{{isPaying}}">处理中...</text>
-      <text wx:elif="{{(vipTab==='vip' && !selectedVipId) || (vipTab==='cards' && !selectedCardId)}}">暂无可购套餐</text>
-      <text wx:else>立即充值</text>
-    </view>
-  </view>
-  <login-modal id="login-modal" />
+  <view wx:if="{{!aiPassPack && !aiPassOrders.length}}" class="payment-notice" aria-disabled="true">AI 生成体验版支付暂未开放。</view>
+  <login-modal id="login-modal" bind:loginsuccess="onShow" />
 </view>

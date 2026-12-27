@@ -2,6 +2,7 @@
   "navigationStyle": "custom",
   "navigationBarTitleText": "图纸预览",
   "usingComponents": {
+    "bead-kit": "/components/bead-kit/index",
     "page-nav-bar": "/components/page-nav-bar/index",
     "bead-canvas2d": "/components/bead-canvas2d/index"
   }

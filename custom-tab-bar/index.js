@@ -4,6 +4,7 @@ Component({
     leaving: -1,
     transitioning: false,
     hidden: false,
+    loginHidden: false,
   },
 
   lifetimes: {
@@ -20,7 +21,7 @@ Component({
 
   methods: {
     getRoute() {
-      const pages = getCurrentPages ? getCurrentPages() : [];
+      const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : [];
       const currentPage = pages.length ? pages[pages.length - 1] : null;
       return currentPage && currentPage.route ? currentPage.route : '';
     },
@@ -28,11 +29,11 @@ Component({
     routeToIndex(route) {
       const map = {
         'pages/index/index': 0,
-        'pages/convert/convert': 1,
-        'pages/ai-generate/ai-generate': 2,
-        'pages/profile/profile': 3,
-        'pages/history/history': 3,
-        'pages/my-patterns/my-patterns': 3,
+        'pages/convert/convert': 0,
+        'pages/ai-generate/ai-generate': 0,
+        'pages/profile/profile': 2,
+        'pages/history/history': 1,
+        'pages/my-patterns/my-patterns': 1,
       };
       return Object.prototype.hasOwnProperty.call(map, route) ? map[route] : 0;
     },
@@ -54,6 +55,13 @@ Component({
       this.setData({ hidden: !!hidden });
     },
 
+    setLoginHidden(hidden, modal) {
+      if (!this._loginModals) this._loginModals = new Set();
+      if (hidden) this._loginModals.add(modal);
+      else this._loginModals.delete(modal);
+      this.setData({ loginHidden: this._loginModals.size > 0 });
+    },
+
     syncSelectedByRoute() {
       const selected = this.getSelectedByRoute();
       this.setData({
@@ -69,30 +77,29 @@ Component({
       const selected = this.getSelectedByRoute();
 
       if (Number.isNaN(index) || !url) return;
-      if (this.data.transitioning) return;
+      if (this.data.transitioning || this.data.hidden || this.data.loginHidden) return;
       if (index === selected) {
         this.syncSelectedByRoute();
         return;
       }
 
-      this.setData({
-        selected,
-        leaving: selected,
-        transitioning: true,
-      }, () => {
-        setTimeout(() => {
-          wx.switchTab({
-            url,
-            fail: () => {
-              this.setData({
-                selected,
-                leaving: -1,
-                transitioning: false,
-              });
-            }
-          });
-        }, 130);
-      });
+      this.setData({ transitioning: true });
+      // Commit after the current UI event: a login modal may open from the
+      // same gesture. Recheck ownership before navigating behind it.
+      setTimeout(() => {
+        if (this.data.hidden || this.data.loginHidden) {
+          this.setData({ leaving: -1, transitioning: false });
+          return;
+        }
+        wx.switchTab({
+          url,
+          success: () => this.setData({ selected: index, leaving: -1, transitioning: false }),
+          fail: () => {
+            this.setData({ selected, leaving: -1, transitioning: false });
+            wx.showToast({ title: '页面暂未打开，请重试', icon: 'none' });
+          }
+        });
+      }, 0);
     }
   }
 });

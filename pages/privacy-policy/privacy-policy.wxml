@@ -6,7 +6,28 @@
       <view class="privacy-content">
         <view class="privacy-section">
           <text class="privacy-section-title">隐私政策</text>
-          <text class="privacy-update-time">更新日期：2026年5月9日</text>
+          <text class="privacy-update-time">更新日期：2026年11月19日</text>
+          <button class="privacy-wechat-guide" bindtap="onOpenWechatPrivacyGuide">查看微信小程序隐私保护指引</button>
+        </view>
+
+        <view class="privacy-section">
+          <text class="privacy-subtitle">图片转图纸</text>
+          <text class="privacy-text">使用相册或相机选择的图片先在设备上预览和裁剪。开始转图时会上传裁剪后的图片进行色卡转换。保存的来源图片可由当前账号通过临时授权地址查看。点击保存到相册时，会将所选导出图片写入设备相册。</text>
+        </view>
+
+        <view class="privacy-section">
+          <text class="privacy-subtitle">AI 生成体验版：图片处理与选择</text>
+          <text class="privacy-text">AI 生成为自愿使用的限量体验功能。选择图片时先在设备预览。您同意本次图片处理后，生成页会上传图片以准备任务。您确认本次使用的生成次数或积分后，系统提交任务，将结果保存在当前账号的“我的图纸”。本版本仅将图片交给中国境内的火山引擎图像服务生成参考图，不向其提供您的微信登录凭据、手机号码或支付资料。</text>
+          <text class="privacy-text">图片与图纸使用腾讯云境内存储。需要去背景的清新卡通参考图，会通过腾讯云数据万象在中国境内进行图片处理，保留主体后转换为拼豆图纸；此步骤不向该图像处理服务提供您的微信登录凭据、手机号码或支付资料。</text>
+          <text class="privacy-text">可在生成页的“图片处理说明”查看图片接收方和处理地区。本版本已关闭境外生成服务，不会在国内服务失败后转交境外服务。您可撤回下一次图片处理授权；既有历史结果仍可查看。请只使用您有权处理的图片。</text>
+          <text class="privacy-text">我们在当前账号下保存原图、结果图、任务状态、模式、耗时和体验反馈，以便查询历史、再次生成及核对任务结算。AI 参考图生成成功后结算预占的生成次数或积分。确认生成失败后解除预占，可用次数以订单和余额为准。若参考图已完成，可免费重转图纸。反馈为可选项，请勿填写敏感信息。结果为 AI 生成参考图，可能与原图存在差异，不代表专业图纸已经完成。</text>
+          <text class="privacy-text">AI 生成结果在页面中有提示。保存效果图和色号图时会在图片中保留“AI 生成”字样，并写入识别生成内容所用的服务名称和图片编号。图片编号不包含您的账号或支付信息。</text>
+          <text class="privacy-text">您可停止使用、拒绝下一次图片处理，或通过小程序“我的—帮助中心”中的客服渠道申请访问、更正或删除图片、任务历史和反馈。删除请求及保留期限以运营方发布的正式隐私指引为准。外部服务商的留存政策、接收方联系方式和适用地区须在开放相应路由前向您提供。</text>
+        </view>
+
+        <view class="privacy-section">
+          <text class="privacy-subtitle">AI 次数购买与订单</text>
+          <text class="privacy-text">微信收银台处理支付。我们记录订单、金额、发货与退款状态，用于发放生成次数、查单和对账。您可在“次数与订单”查看记录。</text>
         </view>
 
         <view class="privacy-section">
@@ -17,7 +38,7 @@
         <view class="privacy-section">
           <text class="privacy-subtitle">一、我们收集的信息</text>
           <text class="privacy-text">为了向您提供更好的服务，我们可能会收集以下信息：</text>
-          <text class="privacy-text">1. 账号信息：包括您的微信昵称、头像、手机号码等基本信息</text>
+          <text class="privacy-text">1. 微信登录用于识别账号和恢复创作记录。您可以在个人资料中更新昵称、头像，或主动授权手机号用于绑定账号。</text>
           <text class="privacy-text">2. 创作内容：您上传的图片、生成的拼豆图纸、草稿等创作数据</text>
           <text class="privacy-text">3. 使用数据：您在使用本小程序时产生的操作记录、访问日志等</text>
           <text class="privacy-text">4. 设备信息：设备型号、操作系统版本、网络状态等技术信息</text>
@@ -46,7 +67,7 @@
           <text class="privacy-text">您对自己的个人信息享有以下权利：</text>
           <text class="privacy-text">1. 访问权：您可以随时查看和管理您的个人信息</text>
           <text class="privacy-text">2. 更正权：您可以修改不准确或不完整的个人信息</text>
-          <text class="privacy-text">3. 删除权：您可以通过“清除魔法痕迹”功能删除本地存储的数据</text>
+          <text class="privacy-text">3. 删除权：您可以在“我的图纸”管理和删除记录，或通过“我的—帮助中心”申请删除相关个人信息</text>
           <text class="privacy-text">4. 撤回授权：您可以在小程序设置中撤回已授予的权限</text>
         </view>
 
@@ -62,7 +83,7 @@
 
         <view class="privacy-section">
           <text class="privacy-subtitle">七、政策更新</text>
-          <text class="privacy-text">我们可能会不定期更新本隐私政策。更新后的政策将在小程序内公布，重大变更我们会通过显著方式通知您。继续使用本小程序即表示您同意更新后的隐私政策。</text>
+          <text class="privacy-text">更新后的政策将在小程序内公布。涉及已授权范围的变化时，我们会在相关功能中提示您重新确认。</text>
         </view>
 
         <view class="privacy-section">

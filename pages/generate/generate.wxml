@@ -1,5 +1,6 @@
-<view class="generate-page">
-  <page-nav-bar title="魔法参数设置" showBack="{{true}}" bind:back="onBack" />
+<view wx:if="{{patternAccountInvalid}}" style="padding:80rpx"><text>登录状态已变化，请重新打开转换页面。</text><button bindtap="onBack">返回</button></view>
+<view wx:else class="generate-page">
+  <page-nav-bar title="转图纸设置" showBack="{{true}}" bind:back="onBack" />
 
   <scroll-view scroll-y class="generate-scroll" scroll-top="{{scrollTop}}" scroll-with-animation="{{true}}">
   <view class="generate-scroll-content">
@@ -43,13 +44,13 @@
     <view class="setting-section">
       <view class="setting-label-row">
         <view class="label-bar label-bar--yellow"></view>
-        <text class="setting-label">图纸尺寸</text>
+        <text class="setting-label">图纸长边格数 · 保持图片比例</text>
       </view>
       <view class="size-row">
         <app-select id="genSizeSelect" custom-class="gen-dropdown gen-dropdown--size" style="flex:1 1 0;min-width:0;" value="{{gridSizeIndex}}" title="{{gridSizeOptions[gridSizeIndex].label}}" options="{{sizeOptionsSelect}}" placement="bottom" bind:change="onSizeDropdownChange" bind:open="onSizeDropdownOpen" />
         <view class="size-half-box {{customMode || customConfirmed ? 'size-half-box--active' : ''}}" style="flex:1 1 0;min-width:0;" bindtap="onEditCustom">
           <input class="custom-size-input" type="number"
-            value="{{customSizeVal}}" bindinput="onCustomSizeInput" bindblur="onCustomSizeBlur"
+            value="{{customSizeVal}}" bindfocus="onEditCustom" bindinput="onCustomSizeInput" bindblur="onCustomSizeBlur"
             focus="{{customMode}}" placeholder="自定义"/>
         </view>
       </view>
@@ -60,11 +61,11 @@
       <view class="setting-label-row">
         <view class="label-bar label-bar--red"></view>
         <text class="setting-label">颜色合并阈值</text>
-        <text class="threshold-value">{{similarityThreshold}}</text>
+        <text class="threshold-value">{{stablePatternV1 ? '保持真实色卡，不额外合并' : similarityThreshold}}</text>
       </view>
-      <view class="threshold-card threshold-card--inline">
+      <view wx:if="{{!stablePatternV1}}" class="threshold-card threshold-card--inline">
         <text class="threshold-hint">值越大，相近色号合并越多</text>
-        <slider class="threshold-slider" min="0" max="100" value="{{similarityThreshold}}" bindchange="onSimilarityThresholdChange" activeColor="#FF9800" backgroundColor="#F5E6D3" block-color="#FFD54F" />
+        <slider wx:if="{{!stablePatternV1}}" class="threshold-slider" min="0" max="100" value="{{similarityThreshold}}" bindchange="onSimilarityThresholdChange" activeColor="#FF9800" backgroundColor="#F5E6D3" block-color="#FFD54F" />
         <view class="threshold-scale">
           <text>精细</text>
           <text>简化</text>

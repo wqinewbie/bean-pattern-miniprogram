@@ -1,0 +1,57 @@
+  <view wx:if="{{showAdjustModal}}" class="adjust-modal {{tempAiBeta ? 'adjust-modal--beta' : ''}}">
+    <!-- 状态栏占位 -->
+    <view class="adjust-status-bar" style="height:{{statusBarHeight}}px"></view>
+
+    <!-- 顶部导航栏（与胶囊按钮对齐） -->
+    <view class="adjust-header" style="height:40px">
+      <view class="adjust-back-btn" bindtap="onCancelAdjust">
+        <image class="header-icon" src="/assets/icons/lucide-arrow-left-brown.svg" mode="aspectFit"/>
+      </view>
+      <text class="adjust-title">照片尺寸调整</text>
+      <view class="adjust-placeholder"></view>
+    </view>
+
+    <!-- 中间调整区域 -->
+    <view class="adjust-body">
+      <view class="adjust-hint">
+        <text class="adjust-hint-icon">✨</text>
+        <text class="adjust-hint-text">{{tempAiBeta ? '双指缩放、拖动裁剪；保留可见图片比例' : '双指缩放、拖动以调整主体位置'}}</text>
+      </view>
+
+      <view class="adjust-preview-box">
+        <!-- 预览区域 -->
+        <view class="adjust-preview-area" style="width:{{adjustBoxPx}}px;height:{{adjustBoxPx}}px"
+          catchtouchstart="onAdjustTouchStart"
+          catchtouchmove="onAdjustTouchMove"
+          catchtouchend="onAdjustTouchEnd" catchtouchcancel="onAdjustTouchEnd">
+          <view class="adjust-image-layer"
+            style="width:{{adjustBaseW}}px;height:{{adjustBaseH}}px;left:{{adjustLeft}}px;top:{{adjustTop}}px;transform:translate3d({{adjustX}}px,{{adjustY}}px,0) scale({{adjustScale}});">
+            <image class="adjust-image" src="{{tempImage}}" mode="scaleToFill"/>
+          </view>
+        </view>
+
+        <!-- 九宫格辅助线 -->
+        <view class="adjust-grid-overlay" style="width:{{adjustBoxPx}}px;height:{{adjustBoxPx}}px">
+          <view class="adjust-grid-line adjust-grid-h" style="top:33.3%"></view>
+          <view class="adjust-grid-line adjust-grid-h" style="top:66.6%"></view>
+          <view class="adjust-grid-line adjust-grid-v" style="left:33.3%"></view>
+          <view class="adjust-grid-line adjust-grid-v" style="left:66.6%"></view>
+        </view>
+      </view>
+
+      <!-- 底部占位，平衡布局 -->
+      <view class="adjust-spacer"></view>
+    </view>
+
+    <!-- 底部固定按钮区（在tabbar上方） -->
+    <view class="adjust-footer-fixed">
+      <text wx:if="{{tempAiBeta && betaError}}" class="beta-error" style="margin:0 0 12px;font-size:14px;">{{betaError}}</text>
+      <button class="adjust-confirm-btn" bindtap="onConfirmAdjust" loading="{{cropProcessing}}" disabled="{{tempAiBeta && (!cropReady || cropProcessing)}}">
+        <text class="adjust-confirm-icon">✨</text>
+        <text>{{cropProcessing ? '处理中' : (tempAiBeta && betaError ? '重试使用这张图' : '用这张图')}}</text>
+      </button>
+    </view>
+  </view>
+
+  <!-- 隐藏的Canvas用于裁剪 -->
+  <canvas type="2d" id="cropCanvas" style="width:{{previewBoxPx}}px;height:{{previewBoxPx}}px;position:fixed;left:-9999px;top:-9999px;"></canvas>

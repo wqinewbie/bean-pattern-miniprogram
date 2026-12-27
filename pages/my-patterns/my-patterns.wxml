@@ -1,107 +1,60 @@
 <view class="patterns-page">
-  <page-nav-bar title="图纸箱" bind:back="onBack">
-    <view slot="right" class="header-badge">
-      <image class="header-badge-icon" src="/assets/icons/lucide-folder-blue.svg" mode="aspectFit"/>
-      <text>{{patternRuleLoaded ? patternRuleText : patterns.length}}</text>
+  <page-nav-bar title="我的图纸" showBack="{{false}}" />
+  <view class="library-toolbar">
+    <button id="library-new-board" class="library-toggle" bindtap="onOpenBoard">空白画板</button>
+    <input class="library-search" placeholder="找一张图纸" value="{{keyword}}" bindinput="onSearchInput" />
+    <button id="library-view-toggle" class="library-toggle" bindtap="onToggleViewMode">{{viewMode === 'thumb' ? '列表' : '缩略图'}}</button>
+  </view>
+  <view class="library-filters">
+    <view wx:for="{{filters}}" wx:key="key" class="library-filter {{filter === item.key ? 'selected' : ''}}" data-filter="{{item.key}}" bindtap="onFilter">{{item.label}}</view>
+  </view>
+  <text class="library-meta library-intro">只有“已入箱”记录占图纸箱空间；草稿和历史单独管理</text>
+  <scroll-view scroll-y class="patterns-scroll" bindscrolltolower="onReachBottom" lower-threshold="120" refresher-enabled="{{loggedIn}}" refresher-triggered="{{refreshing}}" bindrefresherrefresh="onPullDownRefresh">
+    <view wx:if="{{loadError}}" class="library-error" bindtap="onRetry">{{loadError}}</view>
+    <view wx:if="{{partialPatterns.length && !patterns.length}}" class="library-error">以下为已加载记录，可正常打开和管理；完整列表尚未加载，请重试。</view>
+    <view wx:if="{{refreshAvailable}}" class="library-error" bindtap="onPullDownRefresh">有新记录，点此刷新查看</view>
+    <view wx:if="{{loading}}" class="library-empty">正在打开我的图纸…</view>
+    <view wx:elif="{{!loggedIn}}" class="library-empty">
+      <text>登录后找回你的图纸和画板草稿</text>
+      <button class="library-primary" bindtap="onLogin">微信登录</button>
     </view>
-  </page-nav-bar>
-
-  <scroll-view scroll-y class="patterns-scroll">
-    <view class="patterns-toolbar">
-      <view class="search-box {{searchFocused ? 'search-box--focus' : ''}}">
-        <image class="search-icon" src="/assets/icons/lucide-search-orange.svg" mode="aspectFit"/>
-        <input class="search-input" type="text" placeholder="搜索图纸..." placeholder-class="search-placeholder" value="{{keyword}}" bindfocus="onSearchFocus" bindblur="onSearchBlur" bindinput="onSearchInput"/>
-      </view>
-      <view class="view-toggle-btn" bindtap="onToggleViewMode">
-        <text>{{viewMode === 'thumb' ? '列表' : '缩略图'}}</text>
-      </view>
+    <view wx:elif="{{!filteredPatterns.length}}" class="library-empty">
+      <text>{{hasMore ? '已加载的记录中还没有，继续加载查看更多' : keyword ? '还没找到这张图纸' : filter === 'favorite' ? '喜欢的图纸可以收藏在这里' : filter === 'focus' ? '开始拼豆后，可以从这里继续' : filter === 'draft' ? '从空白画板开始你的创作' : '做一张喜欢的图纸吧'}}</text>
+      <button wx:if="{{hasMore}}" class="library-primary" bindtap="onReachBottom" loading="{{loadingMore}}" disabled="{{loadingMore}}">继续加载</button>
+      <button wx:elif="{{keyword}}" class="library-primary" bindtap="onClearSearch">清空搜索</button>
+      <button wx:elif="{{filter === 'draft'}}" class="library-primary" bindtap="onOpenBoard">空白画板</button>
+      <button wx:else class="library-primary" bindtap="onCreate">去制作</button>
     </view>
-
-    <view wx:if="{{loading}}" class="loading-state">
-      <view class="loading-spinner"></view>
-      <text class="loading-text">正在打开图纸箱...</text>
-    </view>
-
-    <view wx:elif="{{filteredPatterns.length===0}}" class="empty-state">
-      <view class="empty-icon-wrap">
-        <image class="empty-icon" src="/assets/icons/lucide-folder-blue.svg" mode="aspectFit"/>
-      </view>
-      <text class="empty-text">{{keyword ? '没有找到相关图纸' : '还没有施展过魔法哦'}}</text>
-    </view>
-
-    <!-- 缩略图模式 -->
-    <view wx:elif="{{viewMode === 'thumb'}}" class="patterns-grid">
-      <view wx:for="{{filteredPatterns}}" wx:key="id" class="pattern-card">
-        <view class="pattern-thumb" bindtap="onItemTap" data-id="{{item.id}}">
-          <canvas wx:if="{{item.hasCanvasCover}}" id="boxThumbCanvas{{item.id}}" class="thumb-canvas" type="2d"/>
-          <image wx:elif="{{item.sourceUrl || item.coverUrl}}" class="thumb-img" src="{{item.sourceUrl || item.coverUrl}}" mode="aspectFill" lazy-load="true" />
-          <view wx:else class="thumb-ph">{{item.gridSize || 64}}x{{item.gridSize || 64}}</view>
-          <view wx:if="{{item.sourceLabel}}" class="source-badge source-badge--{{item.sourceClass}}">
-            <image wx:if="{{item.sourceClass==='ai'}}" class="source-icon" src="/assets/icons/lucide-sparkles-brown.svg" mode="aspectFit"/>
-            <image wx:if="{{item.sourceClass==='free'}}" class="source-icon" src="/assets/icons/lucide-image-plus-blue.svg" mode="aspectFit"/>
-            <image wx:if="{{item.sourceClass==='draft'}}" class="source-icon" src="/assets/icons/lucide-file-text-orange.svg" mode="aspectFit"/>
-            <text>{{item.sourceLabel}}</text>
-          </view>
+    <view wx:else class="library-items {{viewMode === 'list' ? 'library-items--list' : ''}}">
+      <view wx:for="{{filteredPatterns}}" wx:key="key" id="library-item-{{index}}" class="library-card" bindtap="onItemTap" data-key="{{item.key}}">
+        <view class="library-thumb">
+          <image wx:if="{{item.thumbnailUrl}}" src="{{item.thumbnailUrl}}" data-key="{{item.key}}" data-src="{{item.thumbnailUrl}}" data-version="{{item.thumbnailVersion}}" data-epoch="{{item.thumbnailEpoch}}" bindload="onThumbnailLoad" binderror="onThumbnailError" class="library-image {{item.width > 0 && item.height > 0 && thumbnailPixels >= item.width && thumbnailPixels >= item.height ? 'bead-effect-image' : ''}}" mode="aspectFit" lazy-load="true" />
+          <block wx:elif="{{item.hasGrid}}">
+            <canvas id="thumb_{{item.canvasId}}" class="library-render-canvas" type="2d" />
+            <text class="library-placeholder">打开查看</text>
+          </block>
+          <image wx:elif="{{item.coverUrl}}" src="{{item.coverUrl}}" class="library-image" mode="aspectFit" lazy-load="true" />
+          <text wx:else class="library-placeholder">{{item.reviewRequired ? '结果待核对' : item.running ? '生成中…' : item.kind === 'DRAFT' ? '画板' : '打开查看'}}</text>
+          <text wx:if="{{item.favorite}}" class="library-star">★</text>
+          <text wx:if="{{item.coverIsReference}}" class="library-reference">AI 参考图</text>
         </view>
-        <view class="pattern-body">
-          <view class="pattern-name-row">
-            <text class="pattern-name">{{item.name || '未命名作品'}}</text>
-            <view class="pattern-name-actions">
-              <view class="icon-btn icon-btn--rename" catchtap="onRename" data-id="{{item.id}}">
-                <text class="icon-btn-emoji">✏️</text>
-              </view>
-              <view class="icon-btn icon-btn--delete" catchtap="onDelete" data-id="{{item.id}}">
-                <image class="icon-btn-img" src="/assets/icons/lucide-trash-red.svg" mode="aspectFit"/>
-              </view>
+        <view class="library-info">
+          <text class="library-name">{{item.name}}</text>
+          <view class="library-details">
+            <view class="library-description">
+              <text class="library-meta">{{item.kind === 'BOX' ? '已入箱 · ' : item.kind === 'HISTORY' ? '历史 · ' : ''}}{{item.status}}{{item.dimensions ? ' · ' + item.dimensions : ''}}</text>
+              <text wx:if="{{item.creditLabel}}" class="library-meta">{{item.creditLabel}}</text>
+              <text wx:if="{{item.ai}}" class="library-ai-label">AI 生成体验版 · 结果仅供参考</text>
             </view>
+            <button class="library-more" catchtap="onMore" data-key="{{item.key}}" aria-label="更多操作">···</button>
           </view>
         </view>
       </view>
     </view>
-
-    <!-- 列表模式 -->
-    <view wx:else class="patterns-list">
-      <view wx:for="{{filteredPatterns}}" wx:key="id" class="list-item-wrapper">
-        <!-- 操作按钮背景层 -->
-        <view class="list-actions-bg">
-          <view class="list-action-bg list-action-bg--rename" catchtap="onRename" data-id="{{item.id}}">
-            <text>重命名</text>
-          </view>
-          <view class="list-action-bg list-action-bg--delete" catchtap="onDelete" data-id="{{item.id}}">
-            <text>删除</text>
-          </view>
-        </view>
-        <!-- 滑动层 -->
-        <view class="list-item {{touchItemId == item.id && isSwiping ? 'swiping' : ''}}"
-              style="transform: translateX({{touchItemId == item.id ? swipeOffset : (swipedOffsets[item.id] || 0)}}px);"
-              bindtouchstart="onTouchStart"
-              bindtouchmove="onTouchMove"
-              bindtouchend="onTouchEnd"
-              data-id="{{item.id}}">
-          <view class="list-item-main" bindtap="onItemTap" data-id="{{item.id}}">
-            <canvas wx:if="{{item.hasCanvasCover}}" id="boxListCanvas{{item.id}}" class="list-thumb thumb-canvas" type="2d"/>
-            <image wx:elif="{{item.sourceUrl || item.coverUrl}}" class="list-thumb" src="{{item.sourceUrl || item.coverUrl}}" mode="aspectFill" lazy-load="true" />
-            <view wx:else class="list-thumb list-thumb--ph">{{item.gridSize || 64}}</view>
-            <view class="list-info">
-              <text class="list-name">{{item.name || '未命名作品'}}</text>
-              <text class="list-meta-text">{{item.gridSize || 64}}x{{item.gridSize || 64}} · {{item.sourceLabel || '未知'}} · {{item.createdAt}}</text>
-            </view>
-          </view>
-        </view>
-      </view>
+    <view class="library-footer" wx:if="{{loggedIn && !loading}}">
+      <button wx:if="{{hasMore}}" bindtap="onReachBottom" loading="{{loadingMore}}" disabled="{{loadingMore}}">{{loadingMore ? '正在加载' : '查看更多'}}</button>
+      <text wx:elif="{{patterns.length}}">{{refreshAvailable ? '刷新后查看新记录' : '都在这里了'}}</text>
     </view>
-
-    <!-- 加载更多提示 -->
-    <view class="load-more" wx:if="{{!loading && filteredPatterns.length > 0}}">
-      <view wx:if="{{loadingMore}}" class="loading-text">
-        <text>加载中...</text>
-      </view>
-      <view wx:elif="{{!hasMore}}" class="no-more">
-        <text>没有更多了</text>
-      </view>
-    </view>
-
-    <view style="height: 48rpx;"></view>
   </scroll-view>
   <login-modal id="login-modal" />
 </view>

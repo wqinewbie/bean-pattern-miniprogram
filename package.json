@@ -4,7 +4,8 @@
   "description": "",
   "main": "app.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test --test-timeout=15000 \"tests/*.test.js\" \"tests/frontend-*.test.cjs\"",
+    "test:e2e": "python -B tests/run_protocol_e2e.py"
   },
   "repository": {
     "type": "git",

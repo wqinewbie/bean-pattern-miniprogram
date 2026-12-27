@@ -1,11 +1,12 @@
 class PixelStore {
   static MAX_COLOR_INDEX = 0xFFFF;
 
-  constructor(gridSize, palette = []) {
+  constructor(gridSize, palette = [], gridRows = gridSize) {
     this.gridSize = gridSize;
+    this.gridRows = gridRows;
     this.palette = [''];
     this.colorToIndex = new Map([['', 0]]);
-    this.indices = new Uint16Array(gridSize * gridSize);
+    this.indices = new Uint16Array(gridSize * gridRows);
     this.colorUsage = new Map();
 
     if (Array.isArray(palette) && palette.length) {
@@ -19,11 +20,15 @@ class PixelStore {
   }
 
   static fromGridData(gridData) {
-    const size = Array.isArray(gridData) ? gridData.length : 0;
-    const store = new PixelStore(size);
+    const rows = Array.isArray(gridData) ? gridData.length : 0;
+    const size = rows && Array.isArray(gridData[0]) ? gridData[0].length : 0;
+    if (rows && (!size || !gridData.every(row => Array.isArray(row) && row.length === size))) {
+      throw new Error('Invalid rectangular pixel grid');
+    }
+    const store = new PixelStore(size, [], rows);
     if (!size) return store;
 
-    for (let r = 0; r < size; r++) {
+    for (let r = 0; r < rows; r++) {
       const row = gridData[r];
       if (!Array.isArray(row)) continue;
       for (let c = 0; c < size && c < row.length; c++) {
@@ -35,8 +40,8 @@ class PixelStore {
   }
 
   toGridData() {
-    const grid = Array.from({ length: this.gridSize }, () => Array(this.gridSize).fill(null));
-    for (let r = 0; r < this.gridSize; r++) {
+    const grid = Array.from({ length: this.gridRows }, () => Array(this.gridSize).fill(null));
+    for (let r = 0; r < this.gridRows; r++) {
       for (let c = 0; c < this.gridSize; c++) {
         const hex = this.getPixelHex(r, c);
         grid[r][c] = hex || null;
@@ -45,50 +50,32 @@ class PixelStore {
     return grid;
   }
 
-  resize(newSize, keepCenter = true) {
-    const next = new PixelStore(newSize, this.palette.slice(1));
-    const oldSize = this.gridSize;
-
-    if (!oldSize) return next;
-
-    if (keepCenter && newSize >= oldSize) {
-      const offset = Math.floor((newSize - oldSize) / 2);
-      for (let r = 0; r < oldSize; r++) {
-        for (let c = 0; c < oldSize; c++) {
-          const hex = this.getPixelHex(r, c);
-          if (!hex) continue;
-          next.setPixelHex(r + offset, c + offset, hex);
-        }
-      }
-      return next;
-    }
-
-    if (keepCenter && newSize < oldSize) {
-      const offset = Math.floor((oldSize - newSize) / 2);
-      for (let r = 0; r < newSize; r++) {
-        for (let c = 0; c < newSize; c++) {
-          const hex = this.getPixelHex(r + offset, c + offset);
-          if (!hex) continue;
-          next.setPixelHex(r, c, hex);
-        }
-      }
-      return next;
-    }
-
-    const copySize = Math.min(oldSize, newSize);
-    for (let r = 0; r < copySize; r++) {
-      for (let c = 0; c < copySize; c++) {
+  resize(newSize, keepCenter = true, newRows = newSize) {
+    const next = new PixelStore(newSize, this.palette.slice(1), newRows);
+    const dx = keepCenter ? Math.trunc((newSize - this.gridSize) / 2) : 0;
+    const dy = keepCenter ? Math.trunc((newRows - this.gridRows) / 2) : 0;
+    // Resizing is an explicit editor action; importing never resizes or pads.
+    for (let r = 0; r < this.gridRows; r++) {
+      for (let c = 0; c < this.gridSize; c++) {
         const hex = this.getPixelHex(r, c);
         if (!hex) continue;
-        next.setPixelHex(r, c, hex);
+        next.setPixelHex(r + dy, c + dx, hex);
       }
     }
 
+    if (this.labelOverrides) {
+      const moved = {};
+      for (const [offset, label] of Object.entries(this.labelOverrides)) {
+        const target = next._toOffset(Math.floor(offset / this.gridSize) + dy, Number(offset) % this.gridSize + dx);
+        if (target >= 0) moved[target] = label;
+      }
+      if (Object.keys(moved).length) next.labelOverrides = moved;
+    }
     return next;
   }
 
   _toOffset(row, col) {
-    if (row < 0 || col < 0 || row >= this.gridSize || col >= this.gridSize) return -1;
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0 || row >= this.gridRows || col >= this.gridSize) return -1;
     return row * this.gridSize + col;
   }
 
@@ -156,13 +143,22 @@ class PixelStore {
   }
 
   clear() {
+    this.labelOverrides = undefined;
     this.indices.fill(0);
     this.colorUsage.clear();
   }
 
   mirrorHorizontal() {
     const size = this.gridSize;
-    for (let row = 0; row < size; row++) {
+    if (this.labelOverrides) {
+      const moved = {};
+      for (const [offset, label] of Object.entries(this.labelOverrides)) {
+        const col = Number(offset) % size;
+        moved[Number(offset) + size - 1 - 2 * col] = label;
+      }
+      this.labelOverrides = moved;
+    }
+    for (let row = 0; row < this.gridRows; row++) {
       const rowOffset = row * size;
       for (let col = 0; col < Math.floor(size / 2); col++) {
         const left = rowOffset + col;
@@ -198,19 +194,25 @@ class PixelStore {
   createSnapshot() {
     return {
       gridSize: this.gridSize,
+      gridRows: this.gridRows,
       palette: this.palette.slice(),
+      ...(this.labelOverrides && { labelOverrides: { ...this.labelOverrides } }),
       indices: this.indices.slice()
     };
   }
 
   restoreSnapshot(snapshot) {
     if (!snapshot || !snapshot.indices || !snapshot.palette || !snapshot.gridSize) return;
+    const rows = snapshot.gridRows || snapshot.gridSize;
+    if (snapshot.indices.length !== snapshot.gridSize * rows) throw new Error('Invalid pixel snapshot dimensions');
     this.gridSize = snapshot.gridSize;
+    this.gridRows = rows;
     this.palette = snapshot.palette.slice();
     this.colorToIndex = new Map();
     this.palette.forEach((hex, idx) => {
       this.colorToIndex.set(PixelStore.normalizeHex(hex), idx);
     });
+    this.labelOverrides = snapshot.labelOverrides && { ...snapshot.labelOverrides };
     this.indices = new Uint16Array(snapshot.indices);
     this._rebuildUsage();
   }

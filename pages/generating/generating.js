@@ -5,10 +5,10 @@
 const request = require('../../utils/request');
 const analytics = require('../../utils/analytics');
 
-Page({
+Page(require('../../mixins/temp-beta-generating')({
   data: {
     isTimeout: false,
-    loadingText: 'AI 正在施展魔法...',
+    loadingText: 'AI 正在生成…',
     statusText: '正在注入魔法能量',
     taskId: '',
     showCanvas: true,
@@ -72,6 +72,13 @@ Page({
         const resultToken = 'ai_' + taskId + '_' + Date.now();
         const mappedPixelData = taskData.mappedPixelData || [];
         const historyId = taskData.historyId || null;
+        const gridHeight = Number(taskData.finalGridHeight || mappedPixelData.length || 0);
+        const gridWidth = Number(
+          taskData.finalGridWidth
+          || (mappedPixelData[0] && mappedPixelData[0].length)
+          || 0
+        );
+        const gridSize = Math.max(gridWidth, gridHeight, 48);
 
         // 如果服务端还没处理完（mappedPixelData 尚未来得及写入），继续轮询
         if (!mappedPixelData.length && !historyId) {
@@ -81,6 +88,7 @@ Page({
 
         const app = getApp();
         if (app && app.globalData) {
+          require('../../utils/pattern-operation').claimHandoff(resultToken);
           if (!app.globalData.resultDataMap) app.globalData.resultDataMap = {};
           app.globalData.resultDataMap[resultToken] = {
             resultToken,
@@ -95,8 +103,15 @@ Page({
             brand: taskData.brand || 'MARD',
             colorCount: taskData.colorCount || 0,
             mirror: !!(taskData.mirror),
-            gridSize: Number(taskData.finalGridWidth || taskData.finalGridHeight || 48),
+            gridSize,
+            gridWidth: gridWidth || gridSize,
+            gridHeight: gridHeight || gridSize,
             mappedPixelData,
+            qualityGate: taskData.qualityGate || (taskData.processMeta && taskData.processMeta.qualityGate) || null,
+            sourceQualityLevel: taskData.sourceQualityLevel || (taskData.processMeta && taskData.processMeta.sourceQualityLevel) || '',
+            recommendedAction: taskData.recommendedAction || (taskData.processMeta && taskData.processMeta.recommendedAction) || '',
+            qualityReasons: taskData.qualityReasons || (taskData.qualityGate && taskData.qualityGate.reasons) || [],
+            processMeta: taskData.processMeta || null,
             preparedAt: Date.now()
           };
           if (typeof app.pruneResultDataMap === 'function') {
@@ -166,4 +181,4 @@ Page({
     }, delay);
   },
 
-});
+}));

@@ -1,11 +1,18 @@
 const request = require('../../utils/request');
-const { ensureProfileComplete } = require('../../utils/profile-guard');
+const storage = require('../../utils/storage');
+const login = require('../../utils/login-trigger');
+const navigation = require('../../utils/flow-navigation');
+const { wireId } = require('../../utils/save-protocol');
+const { dimensions } = require('../../utils/pattern-edit-guard');
+const { canPaintMappedCell, paintSavedThumbnail } = require('../../utils/saved-thumbnail');
+const session = () => storage.get(storage.KEYS.SESSION_ID, '');
+const {
+  RESULT_KIND, AI_PREVIEW_READY, PATTERN_READY, PATTERN_FAILED,
+  aiPreviewStatusOf, patternStatusOf
+} = require('../../utils/ai-beta');
 const { getSafeAreaLayout } = require('../../utils/safe-area');
-const { showCapacityFullIfNeeded, showRequestErrorToast } = require('../../utils/capacity-toast');
-const analytics = require('../../utils/analytics');
 
 const THUMB_RENDER_BATCH_SIZE = 4;
-const THUMB_MAX_SAMPLE_GRID = 80;
 
 function scheduleIdle(callback, delay = 0) {
   if (typeof wx !== 'undefined' && wx.nextTick && delay === 0) {
@@ -17,6 +24,7 @@ function scheduleIdle(callback, delay = 0) {
 
 Page({
   data: {
+    loggedIn: false, loadError: '', thumbnailErrors: {},
     history: [],
     filteredHistory: [],
     keyword: '',
@@ -43,29 +51,53 @@ Page({
   _swipeRaf: null,
   _historyById: null,
   _historyRenderDataById: null,
-  _renderedThumbKeys: null,
+  _thumbnailGeneration: 0,
   _thumbRenderTimer: null,
 
   onLoad() {
     this._historyById = {};
     this._historyRenderDataById = {};
-    this._renderedThumbKeys = new Set();
     this.calcNavTop();
   },
+  onHide() { this._visible = false; this._thumbnailGeneration++; },
   onUnload() {
+    this._destroyed = true; ++this._historyEpoch;
     if (this._thumbRenderTimer) {
       clearTimeout(this._thumbRenderTimer);
       this._thumbRenderTimer = null;
     }
-    if (this._renderedThumbKeys) this._renderedThumbKeys.clear();
+    this._thumbnailGeneration++;
   },
   onShow() {
+    this._visible = true;
+    const owner = storage.get(storage.KEYS.SESSION_ID, '');
+    if (owner !== this._historyOwner) {
+      this._historyOwner = owner;
+      this._dataLoaded = false; this._historyMutating = null;
+      this._historyEpoch = (this._historyEpoch || 0) + 1;
+      this._historyById = {};
+      this._historyRenderDataById = {};
+      this.setData({ history: [], filteredHistory: [], keyword: '', loadingMore: false, swipedOffsets: {} });
+    }
+    this.setData({ loggedIn: !!owner });
+    if (!owner) { this.setData({ loading: false, loadingMore: false, loadError: '' }); return; }
     this.calcNavTop();
     if (!this._dataLoaded || this._needsRefresh) {
       this.loadHistory(true);
+    } else {
+      this.scheduleRenderThumbnails();
     }
   },
 
+  _historyCurrent(owner = this._historyOwner) { return !this._destroyed && !!owner && owner === session() && owner === this._historyOwner; },
+  _syncExpiredHistory(owner) {
+    if (!this._destroyed && this._visible && owner === this._historyOwner && !session()) { this.onShow(); return true; }
+    return false;
+  },
+  onLogin() { login.showLogin(() => { if (this._visible && !this._destroyed) this.onShow(); }); },
+  onRetry() { return this.loadHistory(true); },
+  onCreate() { navigation.open('/pages/convert/convert'); },
+  onClearSearch() { this.setData({ keyword: '' }); this.applyFilter(); },
   calcNavTop() {
     const layout = getSafeAreaLayout();
     const menuButton = layout.menuButton || {};
@@ -77,14 +109,21 @@ Page({
   },
 
   loadHistory(reset = false) {
+    const owner = this._historyOwner;
+    if (!this._historyCurrent(owner) || (!reset && (!this.data.hasMore || this.data.loading || this.data.loadingMore))) return Promise.resolve();
+    const epoch = (this._historyEpoch || 0) + 1;
+    this._historyEpoch = epoch;
+    const current = () => this._historyCurrent(owner) && epoch === this._historyEpoch;
+    this.setData({ loadError: '' });
     if (reset) {
       this._historyById = {};
       this._historyRenderDataById = {};
-      if (this._renderedThumbKeys) this._renderedThumbKeys.clear();
+      this._thumbnailGeneration++;
       this.setData({
         page: 1,
         history: [],
         filteredHistory: [],
+        thumbnailErrors: {},
         hasMore: true,
         loading: true
       });
@@ -93,22 +132,22 @@ Page({
       this.setData({ loadingMore: true });
     }
 
-    return ensureProfileComplete().then((ok) => {
-      if (!ok) {
-        this.setData({ loading: false, loadingMore: false });
-        return;
-      }
-
-      return request.get('/history/list', {
+    return Promise.resolve().then(() => {
+      if (!current()) return;
+      return request.forOwner(owner, current).get('/history/list', {
         page: this.data.page,
         pageSize: this.data.pageSize
       })
         .then((res) => {
+          if (!current()) return;
           const newItems = (Array.isArray(res.list) ? res.list : []).map((item) => {
             const sourceType = String(item.sourceType || '').toUpperCase();
             const isAiSource = sourceType === 'AI' || sourceType.includes('AI');
             const createdAt = this.formatTime(item.createdAt);
             const aiStyle = item.aiStyle || item.style || '';
+            const isAiPreview = item.resultKind === RESULT_KIND || aiStyle === RESULT_KIND;
+            const aiPreviewStatus = isAiPreview ? aiPreviewStatusOf(item) : '';
+            const patternStatus = isAiPreview ? patternStatusOf(item) : '';
             const brand = item.brand || 'MARD';
             const colorCount = item.colorCount || 0;
             let mappedPixelData = [];
@@ -117,20 +156,30 @@ Page({
                 ? (typeof item.mappedPixelData === 'string' ? JSON.parse(item.mappedPixelData) : item.mappedPixelData)
                 : [];
             } catch (e) { mappedPixelData = []; }
-            const hasMappedData = Array.isArray(mappedPixelData) && mappedPixelData.length > 0;
+            const shape = dimensions(mappedPixelData);
+            const hasMappedData = !!shape && mappedPixelData.every(row => row.every(canPaintMappedCell));
+            const sizeLabel = hasMappedData ? shape.width + ' × ' + shape.height : '';
             const listItem = {
+              taskId: item.taskId,
+              isAiPreview,
+              aiPreviewStatus,
+              patternStatus,
               id: item.id,
               name: item.name || ('记录#' + item.id),
-              gridSize: item.gridSize,
+              dimensions: sizeLabel,
               colorCount,
               brand,
               aiStyle,
-              metaText: isAiSource
-                ? this.buildMetaText([brand, colorCount + '色', aiStyle, createdAt])
-                : this.buildMetaText([(item.gridSize || 64) + 'x' + (item.gridSize || 64), brand, colorCount + '色', createdAt]),
-              sourceUrl: isAiSource ? '' : (item.sourceUrl || ''),
+              metaText: isAiPreview
+                ? ['AI 生成体验版', sizeLabel, aiPreviewStatus === AI_PREVIEW_READY ? '参考图已生成' : '参考图状态待刷新',
+                  patternStatus === PATTERN_READY ? '体验图纸已生成' : (patternStatus === PATTERN_FAILED ? '本次无体验图纸' : ''),
+                  '结果仅供参考', '可能与原图存在差异'].filter(Boolean).join(' · ')
+                : isAiSource
+                ? this.buildMetaText([sizeLabel, brand, colorCount + '色', aiStyle, createdAt])
+                : this.buildMetaText([sizeLabel, brand, colorCount + '色', createdAt]),
+              sourceUrl: isAiSource && !isAiPreview ? '' : (item.sourceUrl || ''),
               isAiSource,
-              hasCanvasCover: isAiSource && hasMappedData,
+              hasCanvasCover: hasMappedData,
               hasMappedData,
               boxId: item.boxId,
               createdAt,
@@ -140,9 +189,7 @@ Page({
             this._historyById[String(listItem.id)] = listItem;
             if (hasMappedData) {
               this._historyRenderDataById[String(listItem.id)] = {
-                gridSize: listItem.gridSize || 64,
-                mappedPixelData,
-                updatedAt: item.updatedAt || item.createdAt || ''
+                grid: mappedPixelData, shape, mapped: true, palette: []
               };
             }
             return listItem;
@@ -168,8 +215,9 @@ Page({
           }, () => this.scheduleRenderThumbnails(60));
         })
         .catch(() => {
-          this.setData({ loading: false, loadingMore: false });
-          wx.showToast({ title: '加载失败', icon: 'none' });
+          if (this._syncExpiredHistory(owner)) return;
+          if (!current()) return;
+          this.setData({ loading: false, loadingMore: false, loadError: '记录暂时未能加载，请检查网络后重试。' });
         });
     });
   },
@@ -186,18 +234,22 @@ Page({
   },
 
   onItemTap(e) {
+    if (!this._historyCurrent() || Date.now() < (this._suppressTapUntil || 0)) return;
     const item = this._getHistoryById(e.currentTarget.dataset.id);
     if (!item) return;
+    if (item.isAiPreview) {
+      if (item.taskId) navigation.open('/pages/ai-result/ai-result?taskId=' + encodeURIComponent(item.taskId));
+      else navigation.open('/pages/preview/preview?historyId=' + encodeURIComponent(item.id) + '&sourceType=HISTORY');
+      return;
+    }
     const isAi = item.isAiSource ? '&isAi=1' : '';
-    wx.navigateTo({
-      url: '/pages/preview/preview?historyId=' + item.id + '&sourceType=HISTORY' + isAi
-    });
+    navigation.open('/pages/preview/preview?historyId=' + encodeURIComponent(item.id) + '&sourceType=HISTORY' + isAi);
   },
 
   onBack() {
     wx.navigateBack({
       fail: () => {
-        wx.switchTab({ url: '/pages/profile/profile' });
+        wx.switchTab({ url: '/pages/my-patterns/my-patterns' });
       }
     });
   },
@@ -219,84 +271,51 @@ Page({
   onToggleViewMode() {
     const nextMode = this.data.viewMode === 'thumb' ? 'list' : 'thumb';
     this.closeSwipe();
-    this.setData({ viewMode: nextMode }, () => this.scheduleRenderThumbnails(60));
+    this.setData({ viewMode: nextMode, thumbnailErrors: {} }, () => this.scheduleRenderThumbnails(60));
   },
 
   scheduleRenderThumbnails(delay = 0) {
-    if (this._thumbRenderTimer) {
-      clearTimeout(this._thumbRenderTimer);
-      this._thumbRenderTimer = null;
-    }
+    const generation = ++this._thumbnailGeneration;
+    clearTimeout(this._thumbRenderTimer);
     this._thumbRenderTimer = setTimeout(() => {
       this._thumbRenderTimer = null;
-      this.renderThumbnails();
+      this.renderThumbnails(generation);
     }, delay);
   },
 
-  renderThumbnails() {
-    if (this.data.viewMode !== 'thumb') return;
-    const history = (this.data.filteredHistory || []).filter(item => item && item.hasCanvasCover);
-    if (!history.length) return;
-    if (!this._renderedThumbKeys) this._renderedThumbKeys = new Set();
-    const pending = history.filter(item => !this._renderedThumbKeys.has(this._getThumbRenderKey(item)));
-    this._renderThumbnailBatch(pending, 0);
-  },
-
-  _renderThumbnailBatch(items, startIndex) {
-    if (!items || startIndex >= items.length || this.data.viewMode !== 'thumb') return;
-    const batch = items.slice(startIndex, startIndex + THUMB_RENDER_BATCH_SIZE);
-    batch.forEach(item => this._renderOneThumbnail(item));
-    if (startIndex + THUMB_RENDER_BATCH_SIZE < items.length) {
-      scheduleIdle(() => this._renderThumbnailBatch(items, startIndex + THUMB_RENDER_BATCH_SIZE), 16);
-    }
-  },
-
-  _getThumbRenderKey(item) {
-    const renderData = this._historyRenderDataById && this._historyRenderDataById[String(item.id)];
-    return `thumb:${item.id}:${item.gridSize}:${(renderData && renderData.updatedAt) || item.createdAt || ''}`;
-  },
-
-  _renderOneThumbnail(item) {
-    const renderData = this._historyRenderDataById && this._historyRenderDataById[String(item.id)];
-    if (!renderData || !renderData.mappedPixelData || !renderData.mappedPixelData.length) return;
-    const renderKey = this._getThumbRenderKey(item);
-    const query = wx.createSelectorQuery();
-    query.select('#histThumbCanvas' + item.id)
-      .fields({ node: true, size: true })
-      .exec((res) => {
-        if (!res || !res[0] || !res[0].node) return;
-        const canvas = res[0].node;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const deviceInfo = wx.getDeviceInfo ? wx.getDeviceInfo() : {};
-        const dpr = Math.min(deviceInfo.pixelRatio || 2, 2);
-        const size = Math.min(res[0].width, res[0].height) || 200;
-        canvas.width = size * dpr;
-        canvas.height = size * dpr;
-        ctx.setTransform ? ctx.setTransform(dpr, 0, 0, dpr, 0, 0) : ctx.scale(dpr, dpr);
-        ctx.imageSmoothingEnabled = false;
-        this._drawThumbnailGrid(ctx, renderData, size);
-        this._renderedThumbKeys.add(renderKey);
-      });
-  },
-
-  _drawThumbnailGrid(ctx, renderData, size) {
-    const gridSize = Number(renderData.gridSize || 64);
-    const mappedPixelData = renderData.mappedPixelData || [];
-    const sampleStep = Math.max(1, Math.ceil(gridSize / THUMB_MAX_SAMPLE_GRID));
-    const blockSize = size / Math.ceil(gridSize / sampleStep);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, size, size);
-
-    for (let y = 0, sy = 0; y < gridSize; y += sampleStep, sy++) {
-      for (let x = 0, sx = 0; x < gridSize; x += sampleStep, sx++) {
-        const cell = mappedPixelData[y] && mappedPixelData[y][x];
-        if (!cell || cell.isExternal) continue;
-        ctx.fillStyle = cell.hex || ('rgb(' + cell.r + ', ' + cell.g + ', ' + cell.b + ')');
-        ctx.fillRect(sx * blockSize, sy * blockSize, blockSize + 0.5, blockSize + 0.5);
+  renderThumbnails(generation = this._thumbnailGeneration) {
+    const owner = this._historyOwner, epoch = this._historyEpoch;
+    const current = () => this._visible && this._historyCurrent(owner) && epoch === this._historyEpoch
+      && generation === this._thumbnailGeneration;
+    const prefix = this.data.viewMode === 'thumb' ? '#histThumbCanvas' : '#histListCanvas';
+    const rows = this.data.filteredHistory.filter(item => item.hasCanvasCover && !this.data.thumbnailErrors[item.id]);
+    const batch = start => {
+      if (!current()) return;
+      for (const item of rows.slice(start, start + THUMB_RENDER_BATCH_SIZE)) {
+        const id = wireId(item.id);
+        if (!id) continue;
+        const drawing = this._historyRenderDataById[id];
+        if (!drawing) continue;
+        const unavailable = () => {
+          if (current() && this._historyRenderDataById[id] === drawing) {
+            this.setData({ thumbnailErrors: { ...this.data.thumbnailErrors, [id]: true } });
+          }
+        };
+        try {
+          wx.createSelectorQuery().select(prefix + id).fields({ node: true, size: true }).exec(res => {
+            if (!current() || this._historyRenderDataById[id] !== drawing) return;
+            try {
+              if (paintSavedThumbnail(res && res[0], drawing)) return;
+            } catch (_) { /* The native canvas can disappear while the page is visible. */ }
+            unavailable();
+          });
+        } catch (_) { unavailable(); }
       }
-    }
+      if (start + THUMB_RENDER_BATCH_SIZE < rows.length) {
+        scheduleIdle(() => batch(start + THUMB_RENDER_BATCH_SIZE), 16);
+      }
+    };
+    batch(0);
   },
 
   applyFilter() {
@@ -323,6 +342,7 @@ Page({
   onTouchStart(e) {
     if (this.data.viewMode !== 'list') return;
     const id = e.currentTarget.dataset.id;
+    this._swipeStartX = e.touches[0].pageX;
     const x = e.touches[0].pageX;
     const offsets = { ...this.data.swipedOffsets };
     Object.keys(offsets).forEach(k => {
@@ -343,6 +363,7 @@ Page({
     if (this.data.viewMode !== 'list') return;
     if (!this.data.touchItemId) return;
     const x = e.touches[0].pageX;
+    if (Math.abs(x - this._swipeStartX) > 8) this._suppressTapUntil = Date.now() + 400;
     const lastX = this.data.touchLastX;
     const currentOffset = this._pendingSwipeOffset !== null ? this._pendingSwipeOffset : (this.data.swipeOffset || 0);
     const deltaX = lastX - x;
@@ -387,62 +408,29 @@ Page({
     this._pendingSwipeOffset = null;
   },
 
+  // Historical save entry resolves through the result page and its existing save lock.
   onSaveToBox(e) {
-    const item = e.currentTarget.dataset.item;
-    this.closeSwipe();
-    if (item.boxId) {
-      wx.showToast({ title: '已保存到图纸箱', icon: 'none' });
-      return;
-    }
-    ensureProfileComplete().then((ok) => {
-      if (!ok) return;
-      request.post('/history/to-box', { historyId: item.id })
-        .then((result) => {
-          wx.showToast({ title: '已保存到图纸箱', icon: 'success' });
-          analytics.track('history_restore_click', {
-            pattern_id: item.id,
-            expired_status: item.expired ? 'expired' : 'active'
-          });
-          analytics.track('pattern_box_save_result', {
-            result: 'success',
-            pattern_id: item.id,
-            pattern_source: 'history'
-          }, { immediate: true });
-          showCapacityFullIfNeeded(result, { type: 'box' });
-          this.loadHistory();
-        })
-        .catch((err) => {
-          showRequestErrorToast(err, '保存失败');
-        });
-    });
+    const input = e.currentTarget.dataset.item;
+    const item = input && this._getHistoryById(input.id);
+    if (!this._historyCurrent() || !item) return;
+    this.onItemTap({ currentTarget: { dataset: { id: item.id } } });
   },
-
   onDelete(e) {
-    const id = e.currentTarget.dataset.id;
-    this.closeSwipe();
-    wx.showModal({
-      title: '提示', content: '确认删除此记录？',
-      success: (res) => {
-        if (res.confirm) {
-          request.delete('/history/delete/' + id)
-            .then(() => {
-              const history = this.data.history.filter(h => String(h.id) !== String(id));
-              if (this._historyById) delete this._historyById[String(id)];
-              if (this._historyRenderDataById) delete this._historyRenderDataById[String(id)];
-              this.setData({ history }, () => {
-                this.applyFilter();
-              });
-              wx.showToast({ title: '已删除', icon: 'success' });
-              analytics.track('pattern_delete_result', {
-                result: 'success',
-                container_type: 'history',
-                pattern_id: id,
-                pattern_source: 'history'
-              }, { immediate: true });
-            })
-            .catch(() => wx.showToast({ title: '操作失败', icon: 'none' }));
-        }
-      }
+    const owner = this._historyOwner, item = this._getHistoryById(e.currentTarget.dataset.id);
+    if (!this._historyCurrent(owner) || !item || this._historyDialog || this._historyMutating) return;
+    this._historyDialog = true; this.closeSwipe();
+    wx.showModal({ title: '删除记录', content: '确认删除此记录？删除后将无法从制作记录找回。', confirmText: '删除',
+      success: async result => {
+        if (!result.confirm || !this._historyCurrent(owner)) return;
+        const mutation = this._historyMutating = {};
+        try {
+          await request.forOwner(owner, () => this._historyCurrent(owner)).delete('/history/delete/' + encodeURIComponent(item.id));
+          if (!this._historyCurrent(owner)) return;
+          wx.showToast({ title: '记录已删除', icon: 'success' });
+          this.loadHistory(true);
+        } catch (_) { if (this._syncExpiredHistory(owner)) return; if (this._historyCurrent(owner)) wx.showToast({ title: '删除未完成，请重试', icon: 'none' }); }
+        finally { if (this._historyMutating === mutation) this._historyMutating = null; }
+      }, complete: () => { this._historyDialog = false; }
     });
   },
 
@@ -459,7 +447,9 @@ Page({
     return (parts || []).filter(part => part !== undefined && part !== null && String(part).trim() !== '').join(' · ');
   },
   _getHistoryById(id) {
-    const key = String(id || '');
-    return (this._historyById && this._historyById[key]) || (this.data.history || []).find(h => String(h.id) === key) || null;
+    const key = wireId(id);
+    if (!key) return null;
+    const item = (this._historyById && this._historyById[key]) || (this.data.history || []).find(h => String(h.id) === key);
+    return item && wireId(item.id) === key ? { ...item, id: key } : null;
   },
 });

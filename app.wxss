@@ -1,3 +1,9 @@
+@import "styles/ui-system.wxss";
+
+/* Scale bead-effect previews without blending neighboring material colors.
+   Keep photos and color-code charts on their normal image rendering. */
+.bead-effect-image { image-rendering: pixelated; }
+
 /* app.wxss - 全局样式 */
 
 page {
@@ -54,3 +60,6 @@ page {
 
 /* ========== AppSelect Dropdown 全局覆盖 ========== */
 /* 选项面板 */
+
+/* Keep primary native buttons usable on narrow phones. */
+button { min-height:44px; min-width:44px; }

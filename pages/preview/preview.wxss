@@ -1,5 +1,16 @@
 @import "../result/result.wxss";
 
+.preview-record-name {
+  display: block;
+  margin-bottom: 16rpx;
+  font-size: 32rpx;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--bp-ink, #49382f);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
 .container--ai {
   background: #050505;
   color: #E0E0E0;
@@ -136,72 +147,7 @@
   opacity: 0.5;
 }
 
-.container--ai .stats-card {
-  background: rgba(255, 255, 255, 0.03);
-  backdrop-filter: blur(20rpx);
-  border: 2rpx solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 8rpx 30rpx rgba(0, 0, 0, 0.3);
-  position: relative;
-  z-index: 10;
-}
-
-.container--ai .stats-header {
-  padding-bottom: 24rpx;
-  border-bottom: 2rpx solid rgba(255, 255, 255, 0.08);
-}
-
-.container--ai .stats-bar {
-  width: 8rpx;
-  height: 32rpx;
-  border-radius: 4rpx;
-  background: linear-gradient(180deg, #FFD54F 0%, #FFB74D 48%, #FF9800 100%);
-  box-shadow: 0 0 14rpx rgba(255, 183, 77, 0.45);
-}
-
-.container--ai .stats-title {
-  color: #E0E0E0;
-  font-weight: 300;
-  letter-spacing: 0;
-}
-
-.container--ai .stats-count {
-  color: rgba(255, 255, 255, 0.4);
-  background: transparent;
-  border: 0;
-}
-
-.container--ai .stat-item {
-  background: linear-gradient(135deg, rgba(255, 213, 79, 0.055) 0%, rgba(255, 255, 255, 0.018) 100%);
-  padding: 22rpx 24rpx;
-  border: 2rpx solid rgba(255, 213, 79, 0.1);
-  border-radius: 20rpx;
-}
-
-.container--ai .stat-idx {
-  color: rgba(255, 255, 255, 0.4);
-  min-width: 40rpx;
-}
-
-.container--ai .stat-dot {
-  width: 40rpx;
-  height: 40rpx;
-  border-radius: 50%;
-  box-shadow: 0 0 0 6rpx rgba(5, 5, 5, 0.9), 0 0 18rpx rgba(0, 0, 0, 0.65);
-  border: 2rpx solid rgba(255, 213, 79, 0.35);
-}
-
-.container--ai .stat-id {
-  color: #E0E0E0;
-  font-weight: 500;
-}
-
-.container--ai .stat-count {
-  color: #FFD54F;
-  background: transparent;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-}
+.container--ai .stats-card { background: #fff; position: relative; z-index: 10; }
 
 .container--ai .bottom-actions {
   background: linear-gradient(180deg, transparent 0%, rgba(5, 5, 5, 0.8) 50%, #050505 100%);
@@ -297,3 +243,13 @@
 .container--ai .ph-text {
   color: rgba(224, 224, 224, 0.6);
 }
+
+@import "../result/flow-panels.wxss";
+
+
+.preview-card,.stats-card { border-radius:16px; border-color:var(--bp-line,#e7dccd); box-shadow:none; }
+.tab { min-height:44px; box-sizing:border-box; display:flex; align-items:center; justify-content:center; font-size:14px; }
+.stats-title { font-size:16px; line-height:1.5; }
+.stats-count,.stat-count { font-size:13px; line-height:1.5; color:var(--bp-muted,#756557); }
+.result-initial-title { font-size:18px; line-height:1.5; }
+.result-initial-sub,.ph-text { font-size:14px; line-height:1.6; }

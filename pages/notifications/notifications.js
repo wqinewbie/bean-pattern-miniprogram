@@ -6,34 +6,55 @@ Page({
   data: {
     notifications: [],
     loading: false,
+    loadError: '',
+    hasSession: false,
   },
 
   onLoad() {
+  },
+
+  onShow() {
     this.loadNotifications();
-    this.markNotificationsRead();
   },
 
   loadNotifications() {
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
+    const epoch = this._notificationRead = (this._notificationRead || 0) + 1;
+    if (sessionId !== this._notificationOwner) {
+      this._notificationOwner = sessionId;
+      this.setData({ notifications: [] });
+    }
+    this.setData({ hasSession: !!sessionId, loadError: '' });
     if (!sessionId) {
       this.setData({ notifications: [], loading: false });
       return;
     }
 
     this.setData({ loading: true });
-    request.get('/notification/list', { limit: 50 })
+    return request.get('/notification/list', { limit: 50 })
       .then((notifications) => {
+        if (sessionId !== storage.get(storage.KEYS.SESSION_ID, '') || epoch !== this._notificationRead) return;
         this.setData({
-          notifications: Array.isArray(notifications) ? notifications : [],
+          notifications: Array.isArray(notifications) ? notifications.map(item => {
+            const actionType = String(item.actionType || 'NONE').toUpperCase();
+            const actionValue = String(item.actionValue || '');
+            const hasAction = actionValue && (actionType === 'GIFT' || ((actionType === 'PAGE' || actionType === 'NAVIGATE') && actionValue.indexOf('/pages/') === 0));
+            return { ...item, hasAction: !!hasAction };
+          }) : [],
           loading: false,
         });
+        this.markNotificationsRead();
       })
       .catch((err) => {
+        if (sessionId !== storage.get(storage.KEYS.SESSION_ID, '') || epoch !== this._notificationRead) return;
         console.error('加载通知失败:', err);
-        this.setData({ notifications: [], loading: false });
-        wx.showToast({ title: '加载消息失败', icon: 'none' });
+        this.setData({ loading: false, loadError: '消息暂未读取，请检查网络后重试。' });
       });
   },
+
+  onHide() { this._notificationRead = (this._notificationRead || 0) + 1; },
+  onUnload() { this.onHide(); },
+  onOpenProfile() { wx.switchTab({ url: '/pages/profile/profile' }); },
 
   markNotificationsRead() {
     const sessionId = storage.get(storage.KEYS.SESSION_ID, '');
@@ -41,6 +62,7 @@ Page({
 
     request.post('/notification/mark-all-read')
       .then(() => {
+        if (sessionId !== storage.get(storage.KEYS.SESSION_ID, '')) return;
         const notifications = (this.data.notifications || []).map(item => ({ ...item, read: true }));
         this.setData({ notifications });
       })
@@ -61,7 +83,7 @@ Page({
 
     if (actionType === 'PAGE' || actionType === 'NAVIGATE') {
       if (String(actionValue).indexOf('/pages/') === 0) {
-        wx.navigateTo({ url: actionValue });
+        require('../../utils/flow-navigation').open(actionValue);
       }
       return;
     }
@@ -72,6 +94,6 @@ Page({
   },
 
   onBack() {
-    wx.navigateBack();
+    wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/profile/profile' }) });
   },
 });

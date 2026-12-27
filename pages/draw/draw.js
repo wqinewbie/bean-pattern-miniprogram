@@ -1,13 +1,22 @@
+const { indexSavedMaterials, savedMaterialLookup, savedMaterialNames, isReadableMaterial } = require('../../utils/material-color');
+const patternOp = require('../../utils/pattern-operation');
+const recovery = require('../../utils/pattern-recovery');
+// Image URLs, user content and native paths are excluded from production logs.
+const diagnostics = { log() {}, warn() {}, error() {} };
 // 拼豆画板 - Canvas 2D 版本
 const request = require('../../utils/request');
 const { ensureProfileComplete } = require('../../utils/profile-guard');
 const storage = require('../../utils/storage');
 const { drawBoard, drawPixel } = require('../../utils/canvas2d/renderers/boardRenderer');
+const { drawPatternWithAxes, buildGridColorLabels, isUnmatchedColorId } = require('../../utils/pattern-canvas');
 const { showCapacityFullIfNeeded, showRequestErrorToast } = require('../../utils/capacity-toast');
+const boxSave = require('../../utils/draw-box-save');
+const boxReceipt = require('../../utils/draw-box-receipt');
+const saveProtocol = require('../../utils/save-protocol');
 
 
 const { getScheduler } = require('../../utils/canvas2d/renderScheduler');
-const { resize2dCanvas } = require('../../utils/canvas2d/core');
+const { resize2dCanvas, getDpr } = require('../../utils/canvas2d/core');
 const { exportCanvasToTempFilePath } = require('../../utils/canvas2d/export');
 const HistoryManager = require('../../utils/canvas2d/HistoryManager');
 const PixelStore = require('./module/pixelStore');
@@ -22,11 +31,10 @@ const DEFAULT_COLORS = ['#FFFFFF','#000000','#FF0000','#00FF00','#0000FF','#FFFF
 const MAX_GRID_SIZE = 200;
 const MIN_GRID_SIZE = 24;
 const SIZE_LIMIT_TIP = '超出限值，数值范围24~200';
+const RECOVERY_IDENTITY_WARNING = '账号身份暂未确认，旧备份仍保留。请重新登录后恢复；当前画稿请先导出。';
+const DRAW_CANVAS_LAYERS = ['#drawPixelCanvas2d', '#drawTextCanvas2d', '#drawGridCanvas2d'];
 const BASE_PRESET_SIZES = [24, 36, 50, 52, 64, 78, 104, 200];
-const PIXEL_EDITOR_ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3, 4, 6];
-const LOCAL_RECOVERY_KEY = 'draw_local_recovery_v1';
-const LEFT_TOOLBAR_SAFE_RPX = 96;
-const BOTTOM_COLORBAR_VISUAL_SAFE_RPX = 220;
+const PIXEL_EDITOR_ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24];
 const PINCH_SCALE_DEADZONE = 0.018;
 const PINCH_PAN_DEADZONE_PX = 2;
 const PINCH_SMOOTHING = 0.28;
@@ -39,10 +47,20 @@ const EXPORT_MAX_SIDE = 4096;
 const EXPORT_TARGET_CELL_SIZE = 72;
 const EXPORT_MIN_CELL_SIZE = 18;
 const EXPORT_MAX_CELL_SIZE = 96;
+const normalizeBeadCode = value => String(value || '').trim().toUpperCase().replace(/^([A-Z]+)0+(\d+)$/, '$1$2');
 
-Page({
+Page(patternOp.withOwner({
   data: {
+    boxSaveMessage: '',
+    hasProtocolPending: false,
+    showBoxSaveRecovery: false,
+    boxRecoverySaved: false,
+    localRecoveryError: '',
+    localRecoveryNotice: '',
+    colorbarFeedbackHeightPx: 72,
+    hasUnmatchedColors: false,
     gridSize: 52,
+    gridRows: 52,
     canvasWidth: 320,
     canvasHeight: 320,
     coordinateCellSize: 0,
@@ -105,7 +123,14 @@ Page({
     colorsRow1: [],
     colorsRow2: [],
     canvasReady: false,
-    canvas2dComponent: null,
+    drawCanvasError: false,
+    drawCanvasRetrying: false,
+    drawLoginVisible: false,
+    drawSessionExpired: false,
+    drawRecoverySaved: false,
+    drawSessionRecoveryError: '',
+    drawLoadError: '',
+    drawLoadCanRetry: false,
     canvasOffsetX: 0,
     canvasOffsetY: 0,
     canvasScale: 1,
@@ -155,7 +180,6 @@ Page({
   _gridCanvas: null,
   _gridCtx: null,
   _gridCanvasComponent: null,
-  _canvasLayerReady: null,
   _dpr: 1,
   _gridData: null,
   _cellSize: 10,
@@ -171,8 +195,8 @@ Page({
   _renderTimer: null,
   _pinchRenderTimer: null,
   _lastPinchRenderAt: 0,
-  _pendingChangedCells: new Set(),
-  _colorUsageMap: new Map(),
+  _pendingChangedCells: null,
+  _colorUsageMap: null,
   _nonWhiteCount: 0,
   _lastHasPixelsValue: null,
   _colorCodeMapCacheKey: '',
@@ -212,34 +236,14 @@ Page({
     return 'canvas';
   },
 
-  /**
-   * 动态计算最大缩放倍率
-   * 根据画布大小返回不同的最大缩放，确保性能和稳定性
-   */
-  _getMaxScale() {
-    const canvasWidth = this.data.canvasWidth || 320;
-
-    // 小画布（≤400px）：允许 6 倍放大，享受高清体验
-    if (canvasWidth <= 400) {
-      return 6;
-    }
-
-    // 中画布（≤700px）：允许 5 倍放大，DPR 会自动降低
-    if (canvasWidth <= 700) {
-      return 5;
-    }
-
-    // 大画布（>700px）：限制 3 倍，保持稳定性
-    return 3;
+  _getMaxScale(canvasWidth = this.data.canvasWidth || 320, cellSize = canvasWidth / this.data.gridSize) {
+    const existingLimit = canvasWidth <= 400 ? 6 : canvasWidth <= 700 ? 5 : 3;
+    // Layers are sized to the viewport. Allow dense boards enough magnification to read a material code.
+    return Math.max(existingLimit, Math.ceil(32 / Math.max(1, cellSize || 1)));
   },
 
   _getSystemPixelRatio() {
-    try {
-      const deviceInfo = wx.getDeviceInfo ? wx.getDeviceInfo() : null;
-      return Math.max(1, Number(deviceInfo && deviceInfo.pixelRatio) || 1);
-    } catch (_) {
-      return 1;
-    }
+    return getDpr();
   },
 
   _getInitialQualityScale(gridSize = this.data.gridSize) {
@@ -775,7 +779,7 @@ Page({
 
   _resizeCanvasLayers(width, height, dpr) {
     const layers = [
-      { canvas: this._pixelCanvas || this._canvas, ctx: this._pixelCtx || this._ctx, component: this._pixelCanvasComponent || this.data.canvas2dComponent },
+      { canvas: this._pixelCanvas || this._canvas, ctx: this._pixelCtx || this._ctx, component: this._pixelCanvasComponent },
       { canvas: this._textCanvas, ctx: this._textCtx, component: this._textCanvasComponent },
       { canvas: this._gridCanvas, ctx: this._gridCtx, component: this._gridCanvasComponent }
     ];
@@ -812,7 +816,9 @@ Page({
       .select('.canvas-area')
       .boundingClientRect()
       .exec((res) => {
-        if (res && res[0]) {
+        if (patternOp.current(this) && res && res[0]
+            && Number.isFinite(res[0].width) && res[0].width > 0
+            && Number.isFinite(res[0].height) && res[0].height > 0) {
           this._canvasAreaRect = res[0];
           
           // 完美版：同步更新到 data，供组件使用
@@ -823,7 +829,7 @@ Page({
             canvasAreaTop: res[0].top || 0,
             minCanvasScale: this._minScale || 0.5,
             maxCanvasScale: this._getMaxScale()
-          });
+          }, () => this._redrawMeasuredCanvasArea());
           
         }
       });
@@ -840,7 +846,9 @@ Page({
       .boundingClientRect()
       .exec((res) => {
         const rect = res && res[0];
-        if (!rect || !rect.width || !rect.height) {
+        if (!patternOp.current(this) || !rect
+            || !Number.isFinite(rect.width) || rect.width <= 0
+            || !Number.isFinite(rect.height) || rect.height <= 0) {
           callback(null);
           return;
         }
@@ -853,9 +861,15 @@ Page({
           canvasAreaTop: rect.top || 0,
           minCanvasScale: this._minScale || 0.5,
           maxCanvasScale: this._getMaxScale()
-        });
+        }, () => this._redrawMeasuredCanvasArea());
         callback(rect);
       });
+  },
+
+  _redrawMeasuredCanvasArea() {
+    if (!patternOp.current(this)) return;
+    // Host dimensions have reached the view; sync all buffers before painting.
+    this._drawFullGrid();
   },
 
   _createRecoveryStateObject() {
@@ -866,10 +880,13 @@ Page({
       gridData: null,
       pixelSnapshot: pixelSnapshot ? {
         gridSize: pixelSnapshot.gridSize,
+        gridRows: pixelSnapshot.gridRows,
         palette: pixelSnapshot.palette,
+        ...(pixelSnapshot.labelOverrides && { labelOverrides: pixelSnapshot.labelOverrides }),
         indicesPacked: this._packPixelIndices(pixelSnapshot.indices)
       } : null,
       gridSize: this.data.gridSize,
+      gridRows: this.data.gridRows || this.data.gridSize,
       canvasOffsetX: this.data.canvasOffsetX,
       canvasOffsetY: this.data.canvasOffsetY,
       canvasScale: this.data.canvasScale,
@@ -879,7 +896,9 @@ Page({
       backgroundMirror: !!this.data.backgroundMirror,
       locked: !!this.data.locked,
       showBackground: !!this.data.showBackground,
-      backgroundImage: this.data.backgroundImage || ''
+      backgroundImage: this.data.backgroundImage || '',
+      backgroundImageWidth: this.data.backgroundImageWidth || 0,
+      backgroundImageHeight: this.data.backgroundImageHeight || 0
     };
   },
 
@@ -930,7 +949,9 @@ Page({
         : [];
       const typedSnapshot = {
         gridSize: snapshot.pixelSnapshot.gridSize,
+        gridRows: snapshot.pixelSnapshot.gridRows || snapshot.pixelSnapshot.gridSize,
         palette: Array.isArray(snapshot.pixelSnapshot.palette) ? snapshot.pixelSnapshot.palette : [''],
+        labelOverrides: snapshot.pixelSnapshot.labelOverrides,
         indices: snapshot.pixelSnapshot.indicesPacked
           ? this._unpackPixelIndices(snapshot.pixelSnapshot.indicesPacked)
           : rawIndices instanceof Uint16Array
@@ -943,25 +964,27 @@ Page({
       this._gridData = snapshot.gridData;
       this._pixelStore = PixelStore.fromGridData(this._gridData);
     }
-    this._rebuildColorStatsFromGrid();
-
-    // 问题2修复：恢复 gridSize，如果尺寸改变则重新计算画布
-    const needResizeCanvas = snapshot.gridSize != null && snapshot.gridSize !== this.data.gridSize;
+    this._gridData = null;
+    const nextSize = this._pixelStore.gridSize;
+    const nextRows = this._pixelStore.gridRows;
+    const needResizeCanvas = nextSize !== this.data.gridSize || nextRows !== (this.data.gridRows || this.data.gridSize);
     
     if (needResizeCanvas) {
-      const layout = this._getSnappedCanvasLayout(snapshot.gridSize);
+      const layout = this._getSnappedCanvasLayout(nextSize, nextRows);
       const canvasSize = layout.canvasSize;
       this._layoutRenderDpr = layout.renderDpr;
       this._renderResolutionKey = '';
       this.setData({
-        gridSize: snapshot.gridSize,
-        canvasWidth: canvasSize,
-        canvasHeight: canvasSize,
+        gridSize: nextSize,
+        gridRows: nextRows,
+        canvasWidth: layout.canvasWidth,
+        canvasHeight: layout.canvasHeight,
         coordinateCellSize: layout.coordinateCellSize,
         boardInset: layout.boardInset,
         boardCanvasWidth: layout.boardCanvasWidth,
         boardCanvasHeight: layout.boardCanvasHeight,
         gridCellSize: layout.cellSize,
+        maxCanvasScale: this._getMaxScale(layout.canvasWidth, layout.cellSize),
         majorGridSizePx: layout.cellSize * 5,
         canvasOffsetX: snapshot.canvasOffsetX == null ? this.data.canvasOffsetX : snapshot.canvasOffsetX,
         canvasOffsetY: snapshot.canvasOffsetY == null ? this.data.canvasOffsetY : snapshot.canvasOffsetY,
@@ -973,7 +996,9 @@ Page({
         backgroundMirror: snapshot.backgroundMirror == null ? this.data.backgroundMirror : snapshot.backgroundMirror,
         locked: snapshot.locked == null ? this.data.locked : snapshot.locked,
         showBackground: snapshot.showBackground == null ? this.data.showBackground : snapshot.showBackground,
-        backgroundImage: snapshot.backgroundImage == null ? this.data.backgroundImage : snapshot.backgroundImage
+        backgroundImage: snapshot.backgroundImage == null ? this.data.backgroundImage : snapshot.backgroundImage,
+        backgroundImageWidth: snapshot.backgroundImageWidth == null ? 0 : snapshot.backgroundImageWidth,
+        backgroundImageHeight: snapshot.backgroundImageHeight == null ? 0 : snapshot.backgroundImageHeight
       });
       this._updateAxisLabels();
     } else {
@@ -988,10 +1013,19 @@ Page({
         backgroundMirror: snapshot.backgroundMirror == null ? this.data.backgroundMirror : snapshot.backgroundMirror,
         locked: snapshot.locked == null ? this.data.locked : snapshot.locked,
         showBackground: snapshot.showBackground == null ? this.data.showBackground : snapshot.showBackground,
-        backgroundImage: snapshot.backgroundImage == null ? this.data.backgroundImage : snapshot.backgroundImage
+        backgroundImage: snapshot.backgroundImage == null ? this.data.backgroundImage : snapshot.backgroundImage,
+        backgroundImageWidth: snapshot.backgroundImageWidth == null ? 0 : snapshot.backgroundImageWidth,
+        backgroundImageHeight: snapshot.backgroundImageHeight == null ? 0 : snapshot.backgroundImageHeight
       });
     }
 
+    // Older local snapshots did not carry dimensions. Preserve their background
+    // and retrieve metadata, rather than leaving zero dimensions or borrowing
+    // the previous document's image size.
+    if (this.data.backgroundImage && (!this.data.backgroundImageWidth || !this.data.backgroundImageHeight)) {
+      this._updateBackgroundImageInfo(this.data.backgroundImage);
+    }
+    this._rebuildColorStatsFromGrid();
     this._updateCanvasRect();
     this._drawFullGrid();
     this._updateUsedColors();
@@ -1005,11 +1039,12 @@ Page({
   },
 
   _ensurePixelStoreFromGrid() {
-    if (this._pixelStore && this._pixelStore.gridSize === this.data.gridSize) return;
+    if (this._pixelStore && this._pixelStore.gridSize === this.data.gridSize
+      && this._pixelStore.gridRows === (this.data.gridRows || this.data.gridSize)) return;
     const fallbackGrid = Array.isArray(this._gridData) ? this._gridData : [];
     this._pixelStore = fallbackGrid.length
       ? PixelStore.fromGridData(fallbackGrid)
-      : new PixelStore(this.data.gridSize || 0);
+      : new PixelStore(this.data.gridSize || 0, [], this.data.gridRows || this.data.gridSize || 0);
   },
 
   _getPixelColor(row, col) {
@@ -1059,9 +1094,12 @@ Page({
 
   _getOverlayColorCodeMap() {
     const colorsWithCode = this.data.colorsWithCode || [];
+    const sourceCodes = this._hexCodeMap || {};
+    const usedHexes = this._pixelStore ? Array.from(this._pixelStore.getColorUsageMap().keys()) : [];
     const cacheKey = colorsWithCode
       .map((item) => `${item && item.hex ? String(item.hex).toUpperCase() : ''}:${item && item.code ? item.code : ''}`)
-      .join('|');
+      .join('|') + '::' + Object.keys(sourceCodes)
+      .map(hex => `${hex.toUpperCase()}:${sourceCodes[hex]}`).join('|') + '::' + usedHexes.join('|');
     if (this._colorCodeMapCache && this._colorCodeMapCacheKey === cacheKey) {
       return this._colorCodeMapCache;
     }
@@ -1072,14 +1110,29 @@ Page({
         colorCodeMap[item.hex.toUpperCase()] = item.code;
       }
     });
+    // Imported/recovered patterns retain their material codes even when
+    // the current kit assigns a different code to the same RGB.
+    Object.keys(sourceCodes).forEach(hex => {
+      if (sourceCodes[hex]) colorCodeMap[hex.toUpperCase()] = sourceCodes[hex];
+    });
+    usedHexes.forEach(hex => {
+      if (!colorCodeMap[hex] && /^#[0-9A-F]{6}$/.test(hex)) colorCodeMap[hex] = `HEX_${hex.slice(1)}`;
+    });
     this._colorCodeMapCacheKey = cacheKey;
     this._colorCodeMapCache = colorCodeMap;
     return colorCodeMap;
   },
 
+  _getGridColorCodeMap() {
+    const result = { ...this._getOverlayColorCodeMap() };
+    const stats = this._buildColorStats(), labels = buildGridColorLabels(stats);
+    stats.forEach(item => { result[item.hex] = labels.get(String(item.id)); });
+    return result;
+  },
+
   _getColorItemByHex(hex) {
     if (!hex) return null;
-    const code = this._getOverlayColorCodeMap()[String(hex).toUpperCase()];
+    const code = this._getColorCode(hex);
     return code ? { hex: String(hex).toUpperCase(), code } : null;
   },
 
@@ -1111,6 +1164,7 @@ Page({
       surfaceWidth: this.data.canvasAreaWidth || this.data.boardCanvasWidth || this.data.canvasWidth,
       surfaceHeight: this.data.canvasAreaHeight || this.data.boardCanvasHeight || this.data.canvasHeight,
       gridSize: this.data.gridSize,
+      gridRows: this.data.gridRows || this.data.gridSize,
       showGrid: !this._isPinching,
       renderCodes: true,
       viewportMode: true,
@@ -1148,21 +1202,48 @@ Page({
     }, 16);
   },
 
+  _getHeaderLayout(info = {}, menuButton = {}) {
+    const width = Number(info.windowWidth) > 0 ? Number(info.windowWidth) : 375;
+    const status = Number(info.statusBarHeight);
+    const statusBarHeight = Number.isFinite(status) && status >= 0 ? status : 20;
+    const height = Number(menuButton.height);
+    const capsuleHeight = Number.isFinite(height) && height > 0 ? height : 32;
+    const top = Number(menuButton.top);
+    const capsuleTop = Number.isFinite(top) && top >= statusBarHeight ? Math.max(4, top - statusBarHeight) : 6;
+    const left = Number(menuButton.left);
+    // Navigation content ends before the native capsule; actions sit below it.
+    const navRightInset = Number.isFinite(left) && left > 0 && left <= width
+      ? Math.max(16, width - left + 8) : 112;
+    return { statusBarHeight, capsuleHeight, capsuleTop,
+      navBarHeight: Math.max(44, capsuleHeight + capsuleTop * 2), navRightInset };
+  },
+
   onLoad(options) {
+    this._drawDocumentGeneration = (this._drawDocumentGeneration || 0) + 1;
+    this._drawSaveOperation = null;
+    this._boxOwnedSaveId = '';
+    this._boxSavedPixelBaseline = '';
+    this._boxSaveReceipt = null;
+    this._boxDrawingRevision = null;
+    this._draftWriteToken = null;
+    this._protocolPending = {};
+    this._protocolBoxReceipt = null;
+    this._recoverySavedClean = false;
+    // Mutable drawing caches belong to this page instance, not the Page definition.
+    this._pendingChangedCells = new Set();
+    this._colorUsageMap = new Map();
+    this._loadScopedRecoveryKey();
     const { storageKey, source } = options;
     const info = wx.getSystemInfoSync();
     this._rpxToPx = (Number(info.windowWidth) || 375) / 750;
+    this._colorbarSafeBottomPx = info.safeArea ? Math.max(0, (Number(info.screenHeight) || Number(info.windowHeight) || 0) - Number(info.safeArea.bottom || 0)) : 0;
     this._dpr = Math.max(1, Number(info.pixelRatio) || 1);
-    const statusBarHeight = info.statusBarHeight || 20;
-    const menuButton = wx.getMenuButtonBoundingClientRect();
-    const capsuleHeight = menuButton.height || 32;
-    const capsuleTop = menuButton.top - statusBarHeight || 6;
-    const navBarHeight = capsuleHeight + capsuleTop * 2;
+    const headerLayout = this._getHeaderLayout(info, wx.getMenuButtonBoundingClientRect() || {});
     
     // 完美版：初始化渲染调度器
     this._renderScheduler = getScheduler();
     this._canvasRenderer = new CanvasRenderer({
-      getColorCodeMap: () => this._getOverlayColorCodeMap(),
+      getColorCodeMap: () => this._getGridColorCodeMap(),
       getState: () => this._getRenderState(),
       getPixelColor: (row, col) => this._getPixelColor(row, col),
       getPixelColorByOffset: (offset) => this._getPixelColorByOffset(offset)
@@ -1175,6 +1256,7 @@ Page({
     });
     this._toolEngine = new ToolEngine({
       getGridSize: () => this.data.gridSize,
+      getGridRows: () => this.data.gridRows || this.data.gridSize,
       getPixel: (row, col) => this._getPixelColor(row, col),
       setPixel: (row, col, color) => this._setPixelColor(row, col, color),
       paintPixel: (row, col, paintOptions) => this._paintPixel(row, col, paintOptions)
@@ -1183,10 +1265,7 @@ Page({
     this.setData({
       storageKey: storageKey || '',
       source: source || 'blank',
-      statusBarHeight: statusBarHeight,
-      capsuleHeight: capsuleHeight,
-      capsuleTop: capsuleTop,
-      navBarHeight: navBarHeight
+      ...headerLayout
     });
     
     // 加载品牌和色卡数据
@@ -1195,8 +1274,9 @@ Page({
     // 初始化颜色行
     this._updateColorRows();
     
-    if ((source === 'result' || source === 'ai-result' || source === 'preview') && storageKey) {
-      this._loadDrawData(storageKey);
+    if (source === 'result' || source === 'ai-result' || source === 'preview') {
+      if (storageKey) this._loadDrawData(storageKey);
+      else this._failDrawLoad('编辑内容已失效，请返回重新打开原图纸。');
     } else if (options.draftId) {
       this._loadDraftForEdit(options.draftId);
     } else {
@@ -1206,7 +1286,7 @@ Page({
   },
 
   loadBrandsAndPalettes() {
-    request.get('/bead/brands').then((data) => {
+    return this._ownedRequest.get('/bead/brands').then((data) => {
       if (!data || typeof data !== 'object') throw new Error('empty brands');
       const brandNames = Object.keys(data);
       if (!brandNames.length) throw new Error('empty brands');
@@ -1215,6 +1295,10 @@ Page({
 
       // 使用源数据中已有的品牌（来自 _loadDrawData 或初始数据），否则用 API 首个品牌
       const currentBrand = String(this.data.brand || '').toUpperCase();
+      if (currentBrand && !brandList.includes(currentBrand) && this._hasDrawableContent()) {
+        this._setLocalRecoveryFeedback({ brandList, localRecoveryError: '来源品牌色卡暂未提供，已保留原作品品牌和材料色号。' });
+        return;
+      }
       const matchedBrand = brandList.includes(currentBrand) ? currentBrand : brandList[0];
       const brandIndex = brandList.indexOf(matchedBrand);
 
@@ -1225,23 +1309,33 @@ Page({
         _brandKitsMap: data
       });
 
-      this.loadPaletteColors(matchedBrand);
+      return this.loadPaletteColors(matchedBrand, this.data.selectedKitId);
     }).catch(() => {
-      console.error('加载品牌列表失败，使用默认值');
+      diagnostics.error('加载品牌列表失败，使用默认值');
       this.setData({
         brandList: [],
-        brand: 'MARD',
         brandIndex: 0,
-        colors: DEFAULT_COLORS
+        colors: this.data.colors.length ? this.data.colors : DEFAULT_COLORS
       }, () => {
         this._updateColorRows();
       });
     });
   },
 
-  loadPaletteColors(brandName) {
+  _beginPaletteLoad() {
+    this._paletteLoadEpoch = (this._paletteLoadEpoch || 0) + 1;
+    return this._paletteLoadEpoch;
+  },
+
+  _paletteLoadCurrent(epoch) {
+    return epoch === this._paletteLoadEpoch && patternOp.current(this);
+  },
+
+  loadPaletteColors(brandName, preferredKitId = null) {
+    const epoch = this._beginPaletteLoad();
     // 先获取品牌ID
-    request.get('/bead/brand-list').then((brandList) => {
+    return this._ownedRequest.get('/bead/brand-list').then((brandList) => {
+      if (!this._paletteLoadCurrent(epoch)) return;
       if (!brandList || !brandList.length) throw new Error('empty brand list');
 
       // 查找匹配的品牌
@@ -1252,14 +1346,21 @@ Page({
       this._currentBrandId = brand.id;
 
       // 根据品牌ID获取套餐列表
-      return request.get(`/bead/brands/${brand.id}/kits`);
+      return this._ownedRequest.get(`/bead/brands/${brand.id}/kits`);
     }).then((kits) => {
+      if (!this._paletteLoadCurrent(epoch)) return;
       if (!kits || !kits.length) throw new Error('empty kits');
+
+      const preferredKit = kits.find(k => String(k.id) === String(preferredKitId));
+      if (preferredKit) {
+        this.setData({ kitList: kits, selectedKitId: preferredKit.id, selectedKitName: preferredKit.name });
+        return this.loadKitColors(preferredKit.id, epoch);
+      }
 
       // 从源数据中提取颜色ID，用于精准匹配套餐
       const sourceColorIds = this._getSourceColorIds();
       if (sourceColorIds.length > 0) {
-        return this._matchKitByColorIds(kits, sourceColorIds);
+        return this._matchKitByColorIds(kits, sourceColorIds, epoch);
       }
 
       // 无源颜色ID时（新建画布），用 colorCount 匹配
@@ -1283,11 +1384,14 @@ Page({
         selectedKitName: selectedKit.name
       });
 
-      return this.loadKitColors(selectedKit.id);
-    }).catch((err) => {
-      console.error('加载套餐列表失败:', err);
-      this.setData({ colors: DEFAULT_COLORS });
+      return this.loadKitColors(selectedKit.id, epoch);
+    }).then(() => this._paletteLoadCurrent(epoch)).catch((err) => {
+      if (!this._paletteLoadCurrent(epoch)) return;
+      diagnostics.error('加载套餐列表失败:', err);
+      if (!this.data.colors.length) this.setData({ colors: DEFAULT_COLORS });
       this._updateColorRows();
+      wx.showToast({ title: '色卡加载失败，请重新选择', icon: 'none' });
+      return false;
     });
   },
 
@@ -1306,30 +1410,29 @@ Page({
    * 通过颜色ID匹配最合适的套餐
    * 加载所有候选套餐的颜色，计算与源颜色ID的重叠数，选最佳匹配
    */
-  _matchKitByColorIds(kits, sourceColorIds) {
-    const sourceSet = new Set(sourceColorIds.map(id => String(id).toUpperCase()));
-
-    // 先按 colorCount 过滤：优先精确匹配，其次接近的
-    const targetColorCount = sourceColorIds.length;
-    const exactMatches = kits.filter(k => (k.colorCount || 0) === targetColorCount);
-    const candidates = exactMatches.length > 0 ? exactMatches : kits;
+  _matchKitByColorIds(kits, sourceColorIds, epoch = this._beginPaletteLoad()) {
+    const sourceSet = new Set(sourceColorIds.map(normalizeBeadCode).filter(Boolean));
 
     // 并行加载所有候选套餐的颜色
-    return Promise.all(candidates.map(kit =>
-      request.get(`/bead/kits/${kit.id}/colors`).then(colors => {
+    return Promise.all(kits.map(kit =>
+      this._ownedRequest.get(`/bead/kits/${kit.id}/colors`).then(colors => {
         const kitColorIds = new Set(
-          (colors || []).map(c => String(c.code || c.name || '').toUpperCase()).filter(Boolean)
+          (colors || []).map(c => normalizeBeadCode(c.code || c.name)).filter(Boolean)
         );
-        const matchCount = sourceColorIds.filter(id => kitColorIds.has(id)).length;
+        const matchCount = [...sourceSet].filter(id => kitColorIds.has(id)).length;
         return { kit, matchCount, totalMatched: kitColorIds.size };
       }).catch(() => ({ kit, matchCount: 0, totalMatched: 0 }))
     )).then(results => {
-      // 按匹配数降序排列
-      results.sort((a, b) => b.matchCount - a.matchCount);
+      if (!this._paletteLoadCurrent(epoch)) return;
+      // Used-colour count is not a kit identity. Cover the source codes first;
+      // among equal matches prefer the smallest kit, independently of API order.
+      results.sort((a, b) => b.matchCount - a.matchCount
+        || (a.kit.colorCount || a.totalMatched) - (b.kit.colorCount || b.totalMatched)
+        || String(a.kit.id).localeCompare(String(b.kit.id)));
       const best = results[0];
       const selectedKit = best && best.matchCount > 0 ? best.kit : kits[0];
 
-      console.log('[kit匹配] 最佳套餐:', selectedKit.name,
+      diagnostics.log('[kit匹配] 最佳套餐:', selectedKit.name,
         '匹配颜色数:', best ? best.matchCount : 0,
         '/', sourceColorIds.length);
 
@@ -1339,12 +1442,13 @@ Page({
         selectedKitName: selectedKit.name
       });
 
-      return this.loadKitColors(selectedKit.id);
+      return this.loadKitColors(selectedKit.id, epoch);
     });
   },
 
-  loadKitColors(kitId) {
-    return request.get(`/bead/kits/${kitId}/colors`).then((colorList) => {
+  loadKitColors(kitId, epoch = this._beginPaletteLoad()) {
+    return this._ownedRequest.get(`/bead/kits/${kitId}/colors`).then((colorList) => {
+      if (!this._paletteLoadCurrent(epoch)) return;
       if (!colorList || !colorList.length) throw new Error('empty colors');
       
       // 保存完整的颜色数据（包含色号）
@@ -1373,7 +1477,7 @@ Page({
         return a.sortKey.localeCompare(b.sortKey);
       });
       
-      const firstColor = colorsWithCode[0] || null;
+      const firstColor = colorsWithCode.find(c => c.hex.toUpperCase() === String(this.data.currentColor).toUpperCase()) || colorsWithCode[0] || null;
       this.setData({
         colors: colorsWithCode.map(c => c.hex),
         colorsWithCode,
@@ -1390,11 +1494,13 @@ Page({
       });
 
       this._updateColorRows();
+      this.setData({ currentCode: this._getColorCode(this.data.currentColor) });
       this._updateUsedColors();
       if (this._canvasRenderer) this._canvasRenderer.invalidateCodeLayer();
       this._drawFullGrid();
     }).catch((err) => {
-      console.error('加载套餐色号失败:', err);
+      if (!this._paletteLoadCurrent(epoch)) return;
+      diagnostics.error('加载套餐色号失败:', err);
       throw err;
     });
   },
@@ -1403,6 +1509,7 @@ Page({
     const kitId = e.detail != null ? e.detail : e.currentTarget.dataset.kitId;
     const selectedKit = (this.data.kitList || []).find(item => item.id === kitId);
     const kitName = selectedKit ? selectedKit.name : e.currentTarget.dataset.kitName;
+    const previous = { selectedKitId: this.data.selectedKitId, selectedKitName: this.data.selectedKitName };
     
     this.setData({ 
       selectedKitId: kitId,
@@ -1413,15 +1520,29 @@ Page({
     });
     
     // 重新加载该套餐的色号
-    this.loadKitColors(kitId);
+    const pending = this.loadKitColors(kitId);
+    const epoch = this._paletteLoadEpoch;
+    return pending.catch(() => {
+      if (!this._paletteLoadCurrent(epoch)) return;
+      this.setData(previous);
+      wx.showToast({ title: '色卡加载失败，请重新选择', icon: 'none' });
+    });
   },
 
   onReady() {
+    this._pageReady = true;
+    this._measureCanvasArea();
+  },
+
+  _measureCanvasArea() {
+    if (!patternOp.current(this) || this._patternVisible === false || this.data.editBlocked) return;
     wx.createSelectorQuery()
       .select('.canvas-area')
       .boundingClientRect()
       .exec((res) => {
-        if (res && res[0]) {
+        if (patternOp.current(this) && this._patternVisible !== false && !this.data.editBlocked && res && res[0]
+            && Number.isFinite(res[0].width) && res[0].width > 0
+            && Number.isFinite(res[0].height) && res[0].height > 0) {
           const rect = res[0];
           this._canvasAreaRect = rect;
 
@@ -1433,7 +1554,7 @@ Page({
             canvasAreaTop: rect.top || 0,
             minCanvasScale: this._minScale || 0.5,
             maxCanvasScale: this._getMaxScale()
-          });
+          }, () => this._redrawMeasuredCanvasArea());
 
           // 如果画布已经初始化，立即居中
           if (this.data.canvasWidth > 0) {
@@ -1450,17 +1571,33 @@ Page({
               backgroundOffsetY: centered.y
             });
           } else {
-            console.warn('[onReady] 画布尚未初始化，canvasWidth =', this.data.canvasWidth);
+            diagnostics.warn('[onReady] 画布尚未初始化，canvasWidth =', this.data.canvasWidth);
           }
         }
       });
   },
 
+  onShow() {
+    this._syncNativeExitGuard();
+    if (this._drawCanvasReadyWhileHidden) {
+      this._drawCanvasReadyWhileHidden = false;
+      this.onCanvasReady();
+    }
+    if (this._pendingDraftLoad && !this._draftLoadBusy && this.data.editBlocked && !this.data.drawLoadError) {
+      this._failDrawLoad('草稿读取已暂停，请重试打开。原草稿未更改。');
+    }
+  },
+
   onHide() {
+    this._clearColorDrag();
+    this._drawCanvasRetry = null;
+    if (this.data.drawCanvasRetrying) this.setData({ drawCanvasRetrying: false });
     this._flushLocalRecoveryDraft();
   },
 
   onUnload() {
+    this._clearColorDrag();
+    this._setNativeExitGuard(false);
     this._flushLocalRecoveryDraft();
     if (this._localSaveTimer) {
       clearTimeout(this._localSaveTimer);
@@ -1490,13 +1627,44 @@ Page({
   _buildLocalRecoverySnapshot() {
     this._ensurePixelStoreFromGrid();
     if (!this._pixelStore || !this._pixelStore.gridSize) return null;
+    const draftWriteToken = this._draftWriteToken || null;
     return {
       ts: Date.now(),
-      state: this._createRecoveryStateObject()
+      state: this._createRecoveryStateObject(),
+      materials: {
+        version: 1,
+        brand: this.data.brand,
+        selectedKitId: this.data.selectedKitId,
+        selectedKitName: this.data.selectedKitName,
+        currentColor: this.data.currentColor,
+        colorsWithCode: this.data.colorsWithCode,
+        originalColorPalette: this._originalColorPalette || [],
+        hexCodeMap: { ...(this._hexCodeMap || {}) }
+      },
+      provenance: {
+        sourceRecordType: this.data.sourceRecordType || '',
+        editingSourceBoxId: this.data.editingSourceBoxId || '',
+        editingDraftId: this.data.editingDraftId || '',
+        draftWriteToken,
+        editingBoxId: this.data.editingBoxId || '',
+        editingHistoryId: this.data.editingHistoryId || '',
+        editingTaskId: this.data.editingTaskId || '', editingSourceUrl: this.data.editingSourceUrl || '',
+        editingName: this.data.editingName || '',
+        boxOwnedSaveId: this._boxOwnedSaveId || '', boxSaveUncertain: this._boxSaveUncertain === true,
+        boxSavedPixelBaseline: this._boxOwnedSaveId && typeof this._boxSavedPixelBaseline === 'string'
+          ? this._boxSavedPixelBaseline : '',
+        boxSaveReceipt: this._boxSaveReceipt || null,
+        boxDrawingRevision: this._boxDrawingRevision, protocolBoxReceipt: this._protocolBoxReceipt || null,
+        protocolPending: this._protocolPending || {},
+        draftSaveUncertain: this._draftSaveUncertain === true,
+        boxSaveAttemptId: this._boxSaveAttemptId || '', draftSaveAttemptId: this._draftSaveAttemptId || ''
+      }
     };
   },
 
   _saveLocalRecoveryDraft() {
+    if (!patternOp.current(this) || !this._recoveryStorageKey) return;
+    if (this.data.editBlocked) return;
     if (this._isRestoringLocalDraft) return;
     if (!this._shouldKeepLocalRecoveryDraft()) {
       this._clearLocalRecoveryDraft();
@@ -1506,17 +1674,12 @@ Page({
     try {
       const payload = this._buildLocalRecoverySnapshot();
       if (!payload) return;
-      // 使用异步存储，避免阻塞主线程
-      wx.setStorage({
-        key: LOCAL_RECOVERY_KEY,
-        data: payload,
-        fail: (e) => {
-          // 异步失败时回退到同步
-          try { storage.set(LOCAL_RECOVERY_KEY, payload); } catch (e2) {}
-        }
-      });
+      // One synchronous writer also covers immediate background/unload.
+      this._writeLocalRecoveryPayload(payload);
+      this._setLocalRecoveryFeedback({ localRecoveryError: '' });
     } catch (e) {
-      console.warn('本地恢复缓存保存失败:', e);
+      diagnostics.warn('本地恢复缓存保存失败:', e);
+      this._setLocalRecoveryFeedback({ localRecoveryError: e && e.code === 'RECOVERY_CONFLICT' ? '其他画板的备份已保留。请先导出当前作品，再返回恢复并处理原备份。' : '本机备份未保存，请先导出当前作品后再退出。' });
     }
   },
 
@@ -1546,24 +1709,100 @@ Page({
     this._saveLocalRecoveryDraft();
   },
 
-  _clearLocalRecoveryDraft() {
+  _writeLocalRecoveryPayload(payload) {
+    const key = this._recoveryStorageKey;
+    const entry = recovery.readEntry(key);
+    const previous = recovery.signature(entry.value), next = recovery.signature(payload);
+    if (previous && previous !== next && (key !== this._lastRecoveryWriteKey || previous !== this._lastRecoveryWriteSignature)) {
+      const error = new Error('RECOVERY_CONFLICT'); error.code = 'RECOVERY_CONFLICT'; throw error;
+    }
+    recovery.writeSlot(key, payload, entry);
+    if (recovery.signature(recovery.readSlot(key)) !== next) throw new Error('RECOVERY_WRITE_UNCONFIRMED');
+    this._lastRecoveryWriteSignature = next; this._lastRecoveryWriteKey = key;
+  },
+
+  _clearLocalRecoveryDraft(expectedSignature, key = this._recoveryStorageKey, expectedIdentity) {
+    if (!patternOp.current(this) || !key || this._recoveryStorageKey !== key) return;
     try {
-      storage.remove(LOCAL_RECOVERY_KEY);
+      const payload = recovery.readSlot(key);
+      if (!payload) return;
+      const actual = payload && payload.state ? JSON.stringify({state:payload.state, materials:payload.materials}) : '';
+      const ownedIdentity = expectedIdentity === undefined ? (this._lastRecoveryWriteKey === key ? this._lastRecoveryWriteSignature : recovery.signature(this._buildLocalRecoverySnapshot())) : expectedIdentity;
+      if (recovery.signature(payload) !== ownedIdentity) return;
+      const expected = expectedSignature === undefined ? this._recoveryContentSignature() : expectedSignature;
+      // Another page may have checkpointed a newer work while this page was hidden.
+      if (actual && actual !== expected) return;
+      recovery.removeSlot(key, ownedIdentity);
     } catch (e) {
-      console.warn('清理本地恢复缓存失败:', e);
+      diagnostics.warn('清理本地恢复缓存失败:', e);
+    }
+  },
+
+  async _loadScopedRecoveryKey() {
+    this._recoveryStorageKey = '';
+    const owner = this._patternOwner, attempt = this._recoveryKeyAttempt = {};
+    const guestKey = this._claimedGuestRecovery;
+    const guestSignature = guestKey && this._lastRecoveryWriteKey === guestKey ? this._lastRecoveryWriteSignature : '';
+    try {
+      const key = await recovery.resolveKey(this._ownedRequest, owner);
+      if (!patternOp.current(this) || this._patternOwner !== owner || this._recoveryKeyAttempt !== attempt) return;
+      // A guest claim must never overwrite an account's different unfinished work.
+      const signature = payload => payload && payload.state ? JSON.stringify({state:payload.state, materials:payload.materials}) : '';
+      const pendingKey = owner && key ? key + '_guest_claim' : '';
+      let target = key;
+      if (this._claimedGuestRecovery && key) {
+        const current = this._recoveryContentSignature(), previous = recovery.readSlot(key);
+        if (previous && previous.state && signature(previous) !== current) {
+          const pending = recovery.readSlot(pendingKey);
+          if (pending && pending.state && signature(pending) !== current) {
+            this._setLocalRecoveryFeedback({ localRecoveryError: '已有两份未完成画板，本次游客备份已保留。请先保存当前作品再退出。' });
+            return;
+          }
+          target = pendingKey;
+        }
+      } else if (pendingKey && recovery.readSlot(pendingKey)) target = pendingKey;
+      this._recoveryStorageKey = target;
+      if (this.data.localRecoveryError === RECOVERY_IDENTITY_WARNING) this._setLocalRecoveryFeedback({ localRecoveryError: '' });
+      if (owner && require('../../utils/account-identity').hasIsolatedRecovery(key)) {
+        this._setLocalRecoveryFeedback({ localRecoveryNotice: '旧账号或旧版备份仍保留，未自动带入当前账号。' });
+      }
+      if (this._claimedGuestRecovery && target && this._checkpointDrawRecovery()) {
+        this._claimedGuestRecovery = '';
+        if (guestSignature) {
+          try {
+            recovery.removeSlot(guestKey, guestSignature);
+          } catch (_) { /* An unreadable guest slot may still contain another drawing. */ }
+        }
+      }
+      if (target && this._recoveryRestoreRequested && !this._hasUnsavedChanges) this._tryRestoreLocalDraft();
+    } catch (_) {
+      if (patternOp.current(this) && this._recoveryKeyAttempt === attempt) this._setLocalRecoveryFeedback({ localRecoveryError: RECOVERY_IDENTITY_WARNING });
     }
   },
 
   _tryRestoreLocalDraft() {
+    this._recoveryRestoreRequested = true;
+    if (!patternOp.current(this) || !this._recoveryStorageKey) return;
+    this._recoveryRestoreRequested = false;
     let payload = null;
     try {
-      payload = storage.get(LOCAL_RECOVERY_KEY, null);
+      const entry = recovery.readEntry(this._recoveryStorageKey);
+      payload = entry.value;
+      if (recovery.hasOtherCopy(this._recoveryStorageKey, entry)) {
+        this._setLocalRecoveryFeedback({ localRecoveryNotice: '还有一份旧版画板备份。先恢复并保存当前作品，再重新打开画板恢复另一份。' });
+      }
     } catch (e) {
-      payload = null;
+      this._setLocalRecoveryFeedback({ localRecoveryError: '本机备份暂时读不到，原备份已保留，请重新打开画板重试。' });
+      return;
     }
     if (!payload || !payload.state) return;
-    if (!this._recoveryStateHasContent(payload.state)) {
-      this._clearLocalRecoveryDraft();
+    const context = this._captureDrawSaveContext();
+    const recoveryKey = this._recoveryStorageKey;
+    const recoverySignature = JSON.stringify({state:payload.state, materials:payload.materials});
+    const pendingSave = payload.provenance && (payload.provenance.boxSaveUncertain === true || payload.provenance.draftSaveUncertain === true
+      || payload.provenance.protocolPending && (payload.provenance.protocolPending.box || payload.provenance.protocolPending.draft));
+    if (!this._recoveryStateHasContent(payload.state) && !pendingSave) {
+      this._clearLocalRecoveryDraft(recoverySignature, recoveryKey, JSON.stringify({state:payload.state,materials:payload.materials,provenance:payload.provenance || {}}));
       return;
     }
 
@@ -1571,70 +1810,104 @@ Page({
       title: '发现未完成作品',
       content: '检测到本地缓存，是否恢复上次未完成内容？',
       confirmText: '恢复',
-      cancelText: '忽略',
+      cancelText: '暂不恢复',
       success: (res) => {
+        if (!this._isDrawSaveContextCurrent(context) || this._flowBoardSaveBusy || this._drawSaveIntent
+            || this._saveNameDialog || this._draftActionSheet || this._boxSaveUncertain
+            || this._draftSaveUncertain || this._patternVisible === false) return;
         if (res.confirm) {
+          this._drawDocumentGeneration = (this._drawDocumentGeneration || 0) + 1;
           this._isRestoringLocalDraft = true;
+          this._lastRecoveryWriteSignature = JSON.stringify({state:payload.state,materials:payload.materials,provenance:payload.provenance || {}}); this._lastRecoveryWriteKey = recoveryKey;
+          const materials = payload.materials;
+          if (materials && materials.version === 1) {
+            this._beginPaletteLoad(); // Discard palette requests started before recovery.
+            this._hexCodeMap = { ...(materials.hexCodeMap || {}) };
+            this._originalColorPalette = Array.isArray(materials.originalColorPalette) ? materials.originalColorPalette : [];
+            const colorsWithCode = Array.isArray(materials.colorsWithCode) ? materials.colorsWithCode : [];
+            this.setData({
+              brand: materials.brand || this.data.brand,
+              selectedKitId: materials.selectedKitId || null,
+              selectedKitName: materials.selectedKitName || '',
+              colorsWithCode,
+              colors: colorsWithCode.map(c => c.hex),
+              currentColor: materials.currentColor || this.data.currentColor
+            });
+            this.setData({ currentCode: this._getColorCode(this.data.currentColor) });
+          }
           this._restoreState(payload.state);
+          const origin = payload.provenance || {};
+          this._boxOwnedSaveId = origin.boxOwnedSaveId || '';
+          this._boxSavedPixelBaseline = this._boxOwnedSaveId && typeof origin.boxSavedPixelBaseline === 'string'
+            ? origin.boxSavedPixelBaseline : '';
+          this._boxSaveReceipt = boxReceipt.restore(origin.boxSaveReceipt, recoveryKey,
+            this._boxOwnedSaveId, this._boxSavedPixelBaseline);
+          this._boxDrawingRevision = saveProtocol.decimal(origin.boxDrawingRevision, true) ? origin.boxDrawingRevision : null;
+          this._draftWriteToken = saveProtocol.writeToken(origin.draftWriteToken);
+          this._protocolBoxReceipt = origin.protocolBoxReceipt && origin.protocolBoxReceipt.ownerKey === recoveryKey ? origin.protocolBoxReceipt : null;
+          // Unknown future protocol/hash versions remain byte-for-byte recoverable.
+          // They are blocked, never rewritten into a new request or silently discarded.
+          const rawPending = origin.protocolPending || {};
+          this._protocolPending = { box: saveProtocol.restorePending(rawPending.box, recoveryKey) || rawPending.box || null,
+            draft: saveProtocol.restorePending(rawPending.draft, recoveryKey) || rawPending.draft || null };
+          this.setData({ hasProtocolPending: !!(this._protocolPendingFor('box') || this._protocolPendingFor('draft')) });
+          this._boxSaveUncertain = origin.boxSaveUncertain === true || !!this._protocolPending.box;
+          this._draftSaveUncertain = origin.draftSaveUncertain === true || !!this._protocolPending.draft;
+          this._boxSaveAttemptId = origin.boxSaveAttemptId || '';
+          this._draftSaveAttemptId = origin.draftSaveAttemptId || '';
+          this.setData({
+            sourceRecordType: origin.sourceRecordType || '',
+            editingSourceBoxId: origin.editingSourceBoxId || '',
+            editingDraftId: origin.editingDraftId || '',
+            editingBoxId: origin.editingBoxId || '',
+            editingHistoryId: origin.editingHistoryId || '',
+            editingTaskId: origin.editingTaskId || '', editingSourceUrl: origin.editingSourceUrl || '',
+            editingName: origin.editingName || ''
+          });
+          if (this._boxSaveUncertain || this._draftSaveUncertain) this._showBoxSaveRecovery('上次保存结果尚未确认。请先查看我的图纸和草稿，暂不重复新增。');
           this._isRestoringLocalDraft = false;
           this._hasUnsavedChanges = true;
-        } else {
-          this._clearLocalRecoveryDraft();
+          this._syncNativeExitGuard();
+          this._updateColorRows();
+          if (materials && materials.version === 1 && this.data.brandList.length) {
+            this.loadPaletteColors(this.data.brand, this.data.selectedKitId);
+          }
         }
+        // Cancel leaves the account-scoped backup intact. Signature conflict
+        // checks prevent this new blank board from replacing the older work.
       }
     });
   },
 
-  onCanvasReady(e) {
-    const canvasId = e && e.detail && e.detail.canvasId ? e.detail.canvasId : 'drawPixelCanvas';
-    const componentIdMap = {
-      drawPixelCanvas: '#drawPixelCanvas2d',
-      drawTextCanvas: '#drawTextCanvas2d',
-      drawGridCanvas: '#drawGridCanvas2d',
-      drawCanvas: '#drawPixelCanvas2d'
-    };
-    const componentSelector = componentIdMap[canvasId] || '#drawPixelCanvas2d';
-    const canvas2dComponent = this.selectComponent(componentSelector);
-    if (!canvas2dComponent) {
-      console.error('Canvas 组件未找到', canvasId);
+  onCanvasReady() {
+    if (this.data.editBlocked) return;
+    if (this._patternVisible === false) {
+      this._drawCanvasReadyWhileHidden = true;
       return;
     }
-    const context = canvas2dComponent.getContext();
-    if (!context.ready) {
-      console.error('Canvas context 未就绪');
-      return;
-    }
-    if (!this._canvasLayerReady) this._canvasLayerReady = {};
-    this._canvasLayerReady[canvasId] = true;
-    this._dpr = context.dpr;
+    const layers = DRAW_CANVAS_LAYERS.map(id => this.selectComponent(id));
+    const contexts = layers.map(layer => layer && layer.getContext());
+    if (!contexts.every(context => context && context.ready)) return;
+    const [pixel, text, grid] = contexts;
+    if (this.data.canvasReady && this._pixelCtx === pixel.ctx && this._textCtx === text.ctx && this._gridCtx === grid.ctx) return;
 
-    if (canvasId === 'drawTextCanvas') {
-      this._textCanvas = context.canvas;
-      this._textCtx = context.ctx;
-      this._textCanvasComponent = canvas2dComponent;
-    } else if (canvasId === 'drawGridCanvas') {
-      this._gridCanvas = context.canvas;
-      this._gridCtx = context.ctx;
-      this._gridCanvasComponent = canvas2dComponent;
-    } else {
-      this._pixelCanvas = context.canvas;
-      this._pixelCtx = context.ctx;
-      this._pixelCanvasComponent = canvas2dComponent;
-      this._canvas = context.canvas;
-      this._ctx = context.ctx;
-      this.setData({ canvas2dComponent: canvas2dComponent });
-    }
-
-    const allReady = !!(this._pixelCtx && this._textCtx && this._gridCtx);
-    if (!allReady) return;
+    // Bind the three currently mounted surfaces together before enabling input.
+    [this._pixelCanvasComponent, this._textCanvasComponent, this._gridCanvasComponent] = layers;
+    this._canvas = this._pixelCanvas = pixel.canvas;
+    this._ctx = this._pixelCtx = pixel.ctx;
+    this._textCanvas = text.canvas;
+    this._textCtx = text.ctx;
+    this._gridCanvas = grid.canvas;
+    this._gridCtx = grid.ctx;
+    this._dpr = pixel.dpr;
 
     if (this._magnifierModule) {
       this._magnifierModule.init(this._canvas, this._ctx);
     }
     
-    this.setData({ canvasReady: true });
+    this.setData({ canvasReady: true, drawCanvasError: false });
     this._updateCanvasRect();
-    this._syncCanvasResolution(false, { mode: 'high' });
+    this._syncCanvasResolution(true, { mode: 'high' });
     
     this._ensurePixelStoreFromGrid();
     if (this._pixelStore) this._drawFullGrid();
@@ -1642,9 +1915,31 @@ Page({
     this._updateUsedColors();
   },
 
-  onCanvasError(e) {
-    console.error('Canvas 2D Error:', e.detail);
-    wx.showToast({ title: 'Canvas初始化失败', icon: 'none' });
+  onCanvasError() {
+    if (this.data.editBlocked) return;
+    if (DRAW_CANVAS_LAYERS.every(id => this.selectComponent(id)?.getContext().ready)) return;
+    this.setData({ canvasReady: false, drawCanvasError: true });
+  },
+
+  async onRetryDrawCanvas() {
+    if (this._patternVisible === false || this.data.editBlocked || !this.data.drawCanvasError || this._drawCanvasRetry) return;
+    const attempt = {};
+    this._drawCanvasRetry = attempt;
+    this.setData({ drawCanvasRetrying: true });
+    try {
+      await Promise.all(DRAW_CANVAS_LAYERS.map(id => {
+        const layer = this.selectComponent(id);
+        if (layer && !layer.getContext().ready) return layer.init();
+      }));
+      if (this._drawCanvasRetry === attempt && patternOp.current(this)) this.onCanvasReady();
+    } catch (_) {
+      // The error panel stays mounted, so another tap can retry this drawing.
+    } finally {
+      if (this._drawCanvasRetry === attempt) {
+        this._drawCanvasRetry = null;
+        if (patternOp.current(this)) this.setData({ drawCanvasRetrying: false });
+      }
+    }
   },
 
   _updateCanvasRect() {
@@ -1655,66 +1950,101 @@ Page({
       if (res && res[0]) {
         this._canvasRect = res[0];
       } else {
-        console.error('无法获取 canvas wrapper rect');
+        diagnostics.error('无法获取 canvas wrapper rect');
       }
     });
   },
 
   _loadDrawData(storageKey) {
+    if (this._flowBoardSaveBusy || this._drawSaveIntent || this._saveNameDialog || this._draftActionSheet
+        || this._boxSaveUncertain || this._draftSaveUncertain) return false;
+    this._drawDocumentGeneration = (this._drawDocumentGeneration || 0) + 1;
     try {
-      const drawData = storage.getJSON(storageKey, null);
-      if (!drawData) { wx.showToast({ title: '数据加载失败', icon: 'none' }); this._initData(); return; }
-      const { gridSize, gridData, colorPalette, brand, backgroundState, colorCount, editSourceType, draftId, boxId, historyId, taskId, sourceUrl, name } = drawData;
-
-      // 验证 gridData 是否存在且为数组
-      if (!gridData || !Array.isArray(gridData)) {
-        console.error('加载绘图数据失败: gridData 无效', { gridData });
-        wx.showToast({ title: '绘图数据格式错误', icon: 'none' });
-        this._initData();
-        return;
+      if (!patternOp.consumeHandoff(storageKey)) { this._failDrawLoad('编辑内容属于旧会话或身份未确认，原备份仍保留，请返回重新打开原图纸。'); return false; }
+      const drawData = patternOp.readEditHandoff(storageKey);
+      if (!drawData) { this._failDrawLoad('编辑内容未能读取，请返回重新打开原图纸。'); return false; }
+      const { gridSize, gridData, colorPalette, brand, backgroundState, colorCount, editSourceType, draftId, boxId, sourceBoxId, historyId, taskId, sourceUrl, name } = drawData;
+      const editGuard = require('../../utils/pattern-edit-guard');
+      if (!editGuard.dimensions(gridData)) {
+        storage.remove(storageKey);
+        this._failDrawLoad(editGuard.INVALID_GRID_TIP);
+        return false;
       }
 
-      const centeredGrid = this._centerGridDataForEditing(gridData, gridSize);
-      const editGridSize = centeredGrid.gridSize;
-      const editGridData = centeredGrid.gridData;
-      const layout = this._getSnappedCanvasLayout(editGridSize);
+      const editGridSize = gridData[0].length;
+      const editGridRows = gridData.length;
+      const editGridData = gridData;
+      const resolveColor = savedMaterialLookup(colorPalette);
+      const defaultNames = savedMaterialNames(colorPalette);
+      const labelOverrides = {};
+      const hexCodeMap = {};
+      const hexGridData = [];
+      for (const row of editGridData) {
+        const line = [];
+        for (const value of row) {
+          const color = resolveColor(value);
+          if (value == null || value === -1 || (color && color.isExternal === true)) {
+            line.push(null);
+            continue;
+          }
+          if (!isReadableMaterial(color)) {
+            this._failDrawLoad('图纸颜色缺失或色号引用不明确，请返回原图纸。原内容未更改。');
+            return false;
+          }
+          const hex = color.hex ? String(color.hex).toUpperCase()
+            : '#' + [color.r, color.g, color.b].map(v => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+          const code = color.id || color.name || '';
+          if (Object.prototype.hasOwnProperty.call(hexCodeMap, hex) && normalizeBeadCode(hexCodeMap[hex]) !== normalizeBeadCode(code)) {
+            this._failDrawLoad('颜色相同但材料色号不同，当前编辑器无法保留，请返回原图纸。原内容未更改。');
+            return false;
+          }
+          const offset = hexGridData.length * editGridSize + line.length;
+          const name = (color.namesByOffset && color.namesByOffset[offset]) || color.name || code;
+          if (typeof name === 'string' && name !== (defaultNames.get(code + '|' + hex) || code)) {
+            labelOverrides[offset] = { id: code, hex, name };
+          }
+          hexCodeMap[hex] = code;
+          line.push(hex);
+        }
+        hexGridData.push(line);
+      }
+      const layout = this._getSnappedCanvasLayout(editGridSize, editGridRows);
       const canvasSize = layout.canvasSize;
       const cellSize = layout.cellSize;
       this._layoutRenderDpr = layout.renderDpr;
       this._renderResolutionKey = '';
-      const hexGridData = editGridData.map(row => row.map(idx => {
-        if (idx === -1) return null;
-        const color = colorPalette[idx];
-        if (!color) return '#FFFFFF';
-        const { r, g, b } = color;
-        return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
-      }));
       const usedColors = new Set();
       hexGridData.forEach(row => { row.forEach(color => { if (color) usedColors.add(color); }); });
       const colors = Array.from(usedColors);
       if (!colors.includes('#FFFFFF')) colors.unshift('#FFFFFF');
-    this._gridData = hexGridData;
+      // Loaded records never inherit another document's in-session BOX authority.
+      this._boxOwnedSaveId = '';
+      this._boxSavedPixelBaseline = '';
+      this._boxSaveReceipt = null;
+      this._boxDrawingRevision = null;
+      this._draftWriteToken = draftId ? saveProtocol.writeToken(drawData.draftWriteToken) : null;
+      this._protocolBoxReceipt = null;
+      if (boxId && editSourceType === 'DRAW' && drawData.isEditRevision === false
+          && saveProtocol.wireId(boxId) && saveProtocol.decimal(drawData.drawingRevision, true)
+          && typeof drawData.rawMappedPixelData === 'string') {
+        this._boxOwnedSaveId = String(boxId);
+        this._boxDrawingRevision = drawData.drawingRevision;
+        this._boxSavedPixelBaseline = drawData.rawMappedPixelData;
+        this._protocolBoxReceipt = { id: String(boxId), revision: drawData.drawingRevision,
+          signature: '', ownerKey: this._recoveryStorageKey, name: name || '拼豆图纸' };
+      }
+      this._gridData = hexGridData;
       this._pixelStore = PixelStore.fromGridData(hexGridData);
-      this._rebuildColorStatsFromGrid();
+      if (Object.keys(labelOverrides).length) this._pixelStore.labelOverrides = labelOverrides;
       this._originalGridData = editGridData;
-      this._originalColorPalette = colorPalette;
+      // Alternate names now follow the editable beads through mirror, resize and recovery.
+      this._originalColorPalette = (colorPalette || []).map(color => {
+        if (!color || !color.namesByOffset) return color;
+        const { namesByOffset, ...material } = color;
+        return material;
+      });
       this._cellSize = cellSize;
       
-      // 构建 hex → 真实色号 映射表（用于展示已使用颜色的真实色号）
-      const hexCodeMap = {};
-      (colorPalette || []).forEach(c => {
-        if (!c || !(c.id || c.name)) return;
-        let hex = c.hex;
-        if (!hex && typeof c.r === 'number' && typeof c.g === 'number' && typeof c.b === 'number') {
-          hex = '#' + [c.r, c.g, c.b].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
-        }
-        if (hex) {
-          const upperHex = String(hex).toUpperCase();
-          if (!hexCodeMap[upperHex]) {
-            hexCodeMap[upperHex] = c.id || c.name;
-          }
-        }
-      });
       this._hexCodeMap = hexCodeMap;
       this._editSourceColorCount = colorCount || 0;
       this._editSourceUsedColors = colors;
@@ -1724,21 +2054,27 @@ Page({
       
       const initialColor = colors[1] || colors[0] || '#FF6B35';
       this.setData({ 
+        isEditRevision: drawData.isEditRevision === true,
         gridSize: editGridSize,
-        canvasWidth: canvasSize, 
-        canvasHeight: canvasSize,
+        gridRows: editGridRows,
+        canvasWidth: layout.canvasWidth,
+        canvasHeight: layout.canvasHeight,
         coordinateCellSize: layout.coordinateCellSize,
         boardInset: layout.boardInset,
         boardCanvasWidth: layout.boardCanvasWidth,
         boardCanvasHeight: layout.boardCanvasHeight,
         gridCellSize: layout.cellSize,
+        maxCanvasScale: this._getMaxScale(layout.canvasWidth, layout.cellSize),
         majorGridSizePx: layout.cellSize * 5,
         gridLineWidth: 1,
         majorLineWidth: 2,
         brand: brand || 'MARD', 
+        selectedKitId: null,
+        selectedKitName: '',
         sourceRecordType: editSourceType || '',
         editingDraftId: draftId || '',
         editingBoxId: boxId || '',
+        editingSourceBoxId: sourceBoxId || '',
         editingHistoryId: historyId || '',
         editingTaskId: taskId || '',
         editingSourceUrl: sourceUrl || '',
@@ -1759,80 +2095,113 @@ Page({
         } : {})
       });
       
+      this._rebuildColorStatsFromGrid();
       // 更新颜色行和已使用颜色
       this._updateColorRows();
       this._updateUsedColors();
+      this._updateHasPixels();
       this._updateAxisLabels();
       if (bgState && bgState.backgroundImage) {
         this._updateBackgroundImageInfo(bgState.backgroundImage);
       }
       this._hasUnsavedChanges = false;
+      // A verified persisted document needs no second local snapshot until it
+      // changes. Imports, revision copies and local background layers still do.
+      this._recoverySavedClean = !bgState && !!(this._boxOwnedSaveId || this._draftWriteToken);
+      this._syncNativeExitGuard();
+
+      if (this.data.brandList.length) this.loadPaletteColors(this.data.brand);
       
       storage.remove(storageKey);
+      this.setData({ editBlocked: false, drawLoadError: '', drawLoadCanRetry: false }, () => {
+        // A failed draft hides the editor. Its newly mounted Canvas components
+        // emit their own ready events; measure the remounted area after layout.
+        if (this._pageReady) wx.nextTick(() => this._measureCanvasArea());
+      });
+      return true;
     } catch (e) {
-      console.error('加载绘图数据失败:', e);
-      wx.showToast({ title: '数据加载失败', icon: 'none' });
-      this._initData();
+      diagnostics.error('加载绘图数据失败:', e);
+      this._failDrawLoad('图纸内容未能完整打开，请重试或返回。原内容未更改。');
+      return false;
     }
-  },
-
-  _centerGridDataForEditing(gridData, gridSize) {
-    const rows = Array.isArray(gridData) ? gridData.length : 0;
-    const cols = rows
-      ? gridData.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 0)
-      : 0;
-    const targetSize = Math.max(1, Number(gridSize) || 0, rows, cols);
-
-    if (rows === targetSize && cols === targetSize && gridData.every(row => Array.isArray(row) && row.length === targetSize)) {
-      return { gridSize: targetSize, gridData };
-    }
-
-    const offsetY = Math.floor((targetSize - rows) / 2);
-    const offsetX = Math.floor((targetSize - cols) / 2);
-    const centered = Array.from({ length: targetSize }, () => Array(targetSize).fill(-1));
-
-    for (let rowIndex = 0; rowIndex < rows; rowIndex++) {
-      const row = gridData[rowIndex];
-      if (!Array.isArray(row)) continue;
-      for (let colIndex = 0; colIndex < row.length && colIndex < targetSize; colIndex++) {
-        const y = rowIndex + offsetY;
-        const x = colIndex + offsetX;
-        if (y >= 0 && y < targetSize && x >= 0 && x < targetSize) {
-          centered[y][x] = row[colIndex];
-        }
-      }
-    }
-
-    return { gridSize: targetSize, gridData: centered };
   },
 
   _loadDraftForEdit(draftId) {
-    this.setData({ loading: true, loadingText: '加载草稿...' });
-    request.get('/draft/detail/' + encodeURIComponent(draftId)).then((draft) => {
-      const mapped = this._parseMappedPixelData(draft && draft.mappedPixelData);
-      const legacy = this._deriveLegacyFromMapped(mapped);
-      if (!legacy.gridData.length || !legacy.colorPalette.length) {
-        throw new Error('草稿数据为空');
+    if (this._draftLoadBusy || !patternOp.current(this) || this._patternVisible === false) return;
+    if (this._flowBoardSaveBusy || this._drawSaveIntent || this._saveNameDialog || this._draftActionSheet
+        || this._boxSaveUncertain || this._draftSaveUncertain) return false;
+    this._drawDocumentGeneration = (this._drawDocumentGeneration || 0) + 1;
+    const pending = this._pendingDraftLoad = { id: String(draftId), owner: this._patternOwner };
+    this._draftLoadBusy = true;
+    const current = () => this._pendingDraftLoad === pending && patternOp.current(this) && this._patternVisible !== false;
+    this._drawCanvasRetry = null;
+    this.setData({ loading: true, loadingText: '加载草稿...', editBlocked: true, drawLoadError: '', drawLoadCanRetry: true,
+      canvasReady: false, drawCanvasError: false, drawCanvasRetrying: false });
+    return this._ownedRequest.get('/draft/detail/' + encodeURIComponent(pending.id)).then((draft) => {
+      if (!current()) return;
+      if (!draft || !saveProtocol.wireId(draft.id) || String(draft.id) !== pending.id) {
+        this._failDrawLoad('草稿编号不匹配，请返回草稿列表重新打开。');
+        return;
       }
-      const storageKey = 'draw_draft_edit_' + Date.now();
-      storage.setJSON(storageKey, {
-        gridSize: draft.gridSize || legacy.gridData.length,
-        gridData: legacy.gridData,
-        colorPalette: legacy.colorPalette,
-        brand: draft.brand || 'MARD',
-        colorCount: draft.colorCount || legacy.colorPalette.length,
-        editSourceType: 'DRAFT',
-        draftId: draft.id,
-        boxId: draft.boxId || null,
-        name: draft.name || ''
-      });
+      const handoff = this._draftEditHandoff(draft);
+      if (!handoff) {
+        this._failDrawLoad('草稿内容或来源信息不完整，无法安全打开。原草稿未更改。');
+        return;
+      }
+      const storageKey = patternOp.stageEditHandoff(handoff);
+      if (!storageKey) { this._failDrawLoad(patternOp.EDIT_STORAGE_TIP); return; }
       this.setData({ loading: false, source: 'draft' });
-      this._loadDrawData(storageKey);
-    }).catch((err) => {
-      this.setData({ loading: false });
-      wx.showToast({ title: (err && err.message) || '草稿加载失败', icon: 'none' });
-      this._initData();
-    });
+      if (this._loadDrawData(storageKey)) this._pendingDraftLoad = null;
+    }).catch(() => {
+      if (this._pendingDraftLoad === pending) this._failDrawLoad('草稿暂未打开，请检查网络后重试。原草稿未更改。');
+    }).finally(() => { if (this._pendingDraftLoad === pending || !this._pendingDraftLoad) this._draftLoadBusy = false; });
+  },
+
+  _draftEditHandoff(draft) {
+    const editGuard = require('../../utils/pattern-edit-guard');
+    const mapped = this._parseMappedPixelData(draft.mappedPixelData);
+    if (!editGuard.dimensions(mapped) || !mapped.every(row => row.every(cell =>
+      cell && typeof cell === 'object' && (cell.isExternal === true || isReadableMaterial(cell))))) {
+      const compact = require('../../utils/flow-library').compactDraftPreview(draft);
+      return editGuard.compactDraftRevision(draft, compact);
+    }
+    const legacy = this._deriveLegacyFromMapped(mapped);
+    if (!legacy.colorPalette.length) return null;
+    return {
+      ...legacy, gridSize: mapped[0].length,
+      brand: draft.brand || 'MARD', colorCount: legacy.colorPalette.length,
+      editSourceType: draft.privateOriginal === true ? 'DIRECT_IMAGE' : draft.sourceBoxId ? 'AI' : 'DRAFT',
+      sourceBoxId: draft.sourceBoxId || null, historyId: draft.sourceHistoryId || null,
+      draftId: draft.id, draftWriteToken: saveProtocol.writeToken(draft.draftWriteToken),
+      boxId: draft.boxId || null, name: draft.name || ''
+    };
+  },
+
+  _failDrawLoad(message) {
+    if (this._patternDestroyed || this._patternVisible === false) return;
+    if (!patternOp.current(this)) {
+      if (this._patternOwner && !storage.get(storage.KEYS.SESSION_ID, '')) {
+        this._patternSetData({ loading: false, editBlocked: true, drawLoadCanRetry: false,
+          drawLoadError: '登录已过期，请返回登录后重新打开草稿。原草稿未更改。' });
+      }
+      return;
+    }
+    this.setData({ loading: false, editBlocked: true, drawLoadError: message,
+      drawLoadCanRetry: !!(this._pendingDraftLoad && this._pendingDraftLoad.owner === this._patternOwner) });
+    this._syncNativeExitGuard();
+  },
+
+  onRetryDraftLoad() {
+    const pending = this._pendingDraftLoad;
+    if (!pending || pending.owner !== this._patternOwner || !patternOp.current(this)
+        || this._patternVisible === false || this._draftLoadBusy) return;
+    const draftWork = this._loadDraftForEdit(pending.id);
+    if (!draftWork) return draftWork;
+    const work = [draftWork];
+    // An offline open may have failed these independent onLoad dependencies too.
+    if (!this._recoveryStorageKey) work.push(this._loadScopedRecoveryKey());
+    if (!(this.data.brandList || []).length) work.push(this.loadBrandsAndPalettes());
+    return Promise.all(work);
   },
 
   _parseMappedPixelData(value) {
@@ -1847,37 +2216,7 @@ Page({
   },
 
   _deriveLegacyFromMapped(mappedPixelData) {
-    const stats = new Map();
-    const order = [];
-    (mappedPixelData || []).forEach((row) => {
-      (row || []).forEach((cell) => {
-        if (!cell || cell.isExternal) return;
-        const hex = cell.hex || (typeof cell.r === 'number' ? '#' + [cell.r, cell.g, cell.b].map(v => Number(v || 0).toString(16).padStart(2, '0')).join('').toUpperCase() : '');
-        const key = String(cell.id || '') + '|' + String(hex || '');
-        if (!stats.has(key)) {
-          stats.set(key, {
-            id: cell.id || '',
-            name: cell.name || '',
-            hex,
-            r: Number(cell.r),
-            g: Number(cell.g),
-            b: Number(cell.b),
-            count: 0
-          });
-          order.push(key);
-        }
-        stats.get(key).count++;
-      });
-    });
-    const colorPalette = order.map((k, index) => ({ index, ...stats.get(k) }));
-    const indexMap = new Map(order.map((k, index) => [k, index]));
-    const gridData = (mappedPixelData || []).map((row) => (row || []).map((cell) => {
-      if (!cell || cell.isExternal) return -1;
-      const hex = cell.hex || (typeof cell.r === 'number' ? '#' + [cell.r, cell.g, cell.b].map(v => Number(v || 0).toString(16).padStart(2, '0')).join('').toUpperCase() : '');
-      const key = String(cell.id || '') + '|' + String(hex || '');
-      return indexMap.has(key) ? indexMap.get(key) : -1;
-    }));
-    return { gridData, colorPalette };
+    return indexSavedMaterials(mappedPixelData);
   },
 
   _getAdaptiveCanvasSize(gridSize = this.data.gridSize) {
@@ -1895,17 +2234,19 @@ Page({
     return cellMultiplier * safeGridSize;
   },
 
-  _getSnappedCanvasLayout(gridSize = this.data.gridSize) {
+  _getSnappedCanvasLayout(gridSize = this.data.gridSize, gridRows = gridSize) {
     const safeGridSize = Math.max(1, parseInt(gridSize, 10) || this.data.gridSize || 1);
-    const rawCanvasSize = this._getRawAdaptiveCanvasSize(safeGridSize);
-    const rawCellSize = rawCanvasSize / safeGridSize;
+    const safeGridRows = Math.max(1, parseInt(gridRows, 10) || safeGridSize);
+    const longest = Math.max(safeGridSize, safeGridRows);
+    const rawCanvasSize = this._getRawAdaptiveCanvasSize(longest);
+    const rawCellSize = rawCanvasSize / longest;
     const systemDpr = Math.max(1, this._dpr || this._getSystemPixelRatio());
-    const qualityScale = this._getInitialQualityScale(safeGridSize);
+    const qualityScale = this._getInitialQualityScale(longest);
 
     // 画板四周坐标轴各占 1 个 cell，物理上一起纳入实时 canvas 预算。
-    const maxDprByBoard = MAX_REALTIME_PHYSICAL_SIZE / Math.max(rawCellSize * (safeGridSize + 2), 1);
+    const maxDprByBoard = MAX_REALTIME_PHYSICAL_SIZE / Math.max(rawCellSize * (longest + 2), 1);
     const renderDpr = Math.max(1, Math.min(systemDpr * qualityScale, maxDprByBoard));
-    const maxPhysicalCellSize = Math.max(1, Math.floor(MAX_REALTIME_PHYSICAL_SIZE / (safeGridSize + 2)));
+    const maxPhysicalCellSize = Math.max(1, Math.floor(MAX_REALTIME_PHYSICAL_SIZE / (longest + 2)));
     const physicalCellSize = Math.max(1, Math.min(maxPhysicalCellSize, Math.round(rawCellSize * renderDpr)));
     const cellSize = physicalCellSize / renderDpr;
     const canvasSize = cellSize * safeGridSize;
@@ -1914,19 +2255,21 @@ Page({
     return {
       canvasSize,
       canvasWidth: canvasSize,
-      canvasHeight: canvasSize,
+      canvasHeight: cellSize * safeGridRows,
       cellSize,
       coordinateCellSize: cellSize,
       boardInset,
       boardCanvasWidth: canvasSize + boardInset * 2,
-      boardCanvasHeight: canvasSize + boardInset * 2,
+      boardCanvasHeight: cellSize * safeGridRows + boardInset * 2,
       renderDpr,
       physicalCellSize
     };
   },
 
   _initData() {
+    this._recoverySavedClean = false;
     this._hasUnsavedChanges = false;
+    this._syncNativeExitGuard();
     this._applyGridSize(this.data.gridSize, false);
   },
 
@@ -1948,7 +2291,7 @@ Page({
       
       // 计算画布中心点在视觉工作区中的相对位置（0-1）
       const canvasCenterX = oldOffsetX + (oldCanvasSize * oldScale) / 2;
-      const canvasCenterY = oldOffsetY + (oldCanvasSize * oldScale) / 2;
+      const canvasCenterY = oldOffsetY + (this.data.canvasHeight * oldScale) / 2;
       const relativeX = workspace ? (canvasCenterX - workspace.left) / workspace.width : canvasCenterX / this._canvasAreaRect.width;
       const relativeY = workspace ? (canvasCenterY - workspace.top) / workspace.height : canvasCenterY / this._canvasAreaRect.height;
       
@@ -1965,7 +2308,6 @@ Page({
       ? this._pixelStore.resize(newGridSize, true)
       : new PixelStore(newGridSize);
     this._gridData = null;
-    this._rebuildColorStatsFromGrid();
     
     // 问题4修复：尺寸变更时保存状态到撤销栈，但不清空撤销栈
     if (!this._history) this._history = new HistoryManager();
@@ -1984,6 +2326,7 @@ Page({
     // 标准做法：setData 完成后计算位置
     this.setData({
       gridSize: newGridSize,
+      gridRows: newGridSize,
       canvasWidth: canvasSize,
       canvasHeight: canvasSize,
       coordinateCellSize: layout.coordinateCellSize,
@@ -1991,6 +2334,7 @@ Page({
       boardCanvasWidth: layout.boardCanvasWidth,
       boardCanvasHeight: layout.boardCanvasHeight,
       gridCellSize: layout.cellSize,
+      maxCanvasScale: this._getMaxScale(layout.canvasWidth, layout.cellSize),
       majorGridSizePx: layout.cellSize * 5,
       gridLineWidth: 1,
       majorLineWidth: 2,
@@ -1998,6 +2342,7 @@ Page({
       canvasScale: newScale,
       backgroundScale: newBackgroundScale
     }, () => {
+      this._rebuildColorStatsFromGrid();
       const applyOffset = (areaRect) => {
         if (areaRect) {
           let newOffsetX, newOffsetY;
@@ -2073,13 +2418,14 @@ Page({
     }
 
     const hasBackground = !!this.data.backgroundImage;
-    const colorCodeMap = this._getOverlayColorCodeMap();
+    const colorCodeMap = this._getGridColorCodeMap();
     const effectiveShowGrid = true;
 
     drawBoard(this._ctx, {
       width: this.data.canvasWidth,
       height: this.data.canvasHeight,
       gridSize: this.data.gridSize,
+      gridRows: this.data.gridRows || this.data.gridSize,
       gridData: this._gridData,
       showGrid: effectiveShowGrid,
       dpr: this._renderDpr || this._dpr,
@@ -2108,7 +2454,7 @@ Page({
       return;
     }
 
-    const colorCodeMap = this._getOverlayColorCodeMap();
+    const colorCodeMap = this._getGridColorCodeMap();
     const effectiveShowGrid = true;
 
     changedCells.forEach((key) => {
@@ -2148,6 +2494,7 @@ Page({
     this._history.endStroke(this._strokeUndoCells);
     this._strokeUndoCells = null;
     this._hasUnsavedChanges = true;
+    this._syncNativeExitGuard();
     this.setData(this._history.getState());
     this._scheduleLocalRecoveryDraft();
   },
@@ -2168,6 +2515,7 @@ Page({
 
     const meta = {
       gridSize: this.data.gridSize,
+      gridRows: this.data.gridRows || this.data.gridSize,
       canvasOffsetX: this.data.canvasOffsetX,
       canvasOffsetY: this.data.canvasOffsetY,
       canvasScale: this.data.canvasScale,
@@ -2177,7 +2525,9 @@ Page({
       backgroundMirror: !!this.data.backgroundMirror,
       locked: !!this.data.locked,
       showBackground: !!this.data.showBackground,
-      backgroundImage: this.data.backgroundImage || ''
+      backgroundImage: this.data.backgroundImage || '',
+      backgroundImageWidth: this.data.backgroundImageWidth || 0,
+      backgroundImageHeight: this.data.backgroundImageHeight || 0
     };
 
     return { fullGridData: gridCopy, pixelSnapshot, meta };
@@ -2186,6 +2536,7 @@ Page({
   _createViewportMetaSnapshot() {
     return {
       gridSize: this.data.gridSize,
+      gridRows: this.data.gridRows || this.data.gridSize,
       canvasOffsetX: this.data.canvasOffsetX,
       canvasOffsetY: this.data.canvasOffsetY,
       canvasScale: this.data.canvasScale,
@@ -2195,7 +2546,9 @@ Page({
       backgroundMirror: !!this.data.backgroundMirror,
       locked: !!this.data.locked,
       showBackground: !!this.data.showBackground,
-      backgroundImage: this.data.backgroundImage || ''
+      backgroundImage: this.data.backgroundImage || '',
+      backgroundImageWidth: this.data.backgroundImageWidth || 0,
+      backgroundImageHeight: this.data.backgroundImageHeight || 0
     };
   },
 
@@ -2238,6 +2591,7 @@ Page({
       previousState
     );
     this._hasUnsavedChanges = true;
+    this._syncNativeExitGuard();
     this.setData(this._history.getState());
     this._scheduleLocalRecoveryDraft();
   },
@@ -2292,9 +2646,9 @@ Page({
     const base = area || this._getCanvasAreaMetrics();
     if (!base) return null;
 
-    const leftInset = Math.min(base.width * 0.35, LEFT_TOOLBAR_SAFE_RPX * this._rpxToPx);
-    const colorbarSafeRpx = Math.min(Number(this.data.colorbarHeight) || 340, BOTTOM_COLORBAR_VISUAL_SAFE_RPX);
-    const bottomInset = Math.min(base.height * 0.45, colorbarSafeRpx * this._rpxToPx);
+    // The measured host already excludes the left tool rail and bottom palette.
+    const leftInset = 0;
+    const bottomInset = 0;
     const width = Math.max(1, base.width - leftInset);
     const height = Math.max(1, base.height - bottomInset);
 
@@ -2403,7 +2757,7 @@ Page({
     const maxScale = this._getMaxScale();
     const steps = PIXEL_EDITOR_ZOOM_STEPS.filter((step) => step >= (this._minScale || 0.5) && step <= maxScale);
 
-    if (!steps.length) return current;
+    if (steps[steps.length - 1] !== maxScale) steps.push(maxScale);
 
     if (direction > 0) {
       for (let i = 0; i < steps.length; i++) {
@@ -2532,6 +2886,8 @@ Page({
       this._cachedCompositeCanvas = null;
       this._compositeRect = null;
       this._createCompositeCanvas(touch.clientX, touch.clientY, (compositeCanvas) => {
+        // Native capture can complete after release or after another picker starts.
+        if (!this._isDrawing || this.data.tool !== 'picker' || this._lastPickerPos !== pos) return;
         this._cachedCompositeCanvas = compositeCanvas;
         this._showMagnifier(touch.clientX, touch.clientY, pos);
       });
@@ -2845,8 +3201,15 @@ Page({
     }
     
     // 吸色工具 - 选中颜色并隐藏放大镜
-    if (this.data.tool === 'picker' && this.data.showMagnifier) {
-      const pickedColor = this.data.magnifierColor;
+    if (this.data.tool === 'picker') {
+      const pickedColor = this.data.showMagnifier ? this.data.magnifierColor : null;
+
+      // A picker uses _isDrawing while held but never owns a paint stroke.
+      // Finish it even when native magnifier capture has not completed yet.
+      this._isDrawing = false;
+      this._pendingDrawPos = null;
+      this._pendingDrawTime = 0;
+      this._lastPos = null;
 
       this.setData({ showMagnifier: false });
       
@@ -2854,34 +3217,15 @@ Page({
       this._cachedCompositeCanvas = null;
       this._compositeRect = null;
 
-      // 双通道取色：画布优先取 PixelStore；背景图/画布外取 magnifierColor
-      let finalColor = null;
       const pickerPos = this._lastPickerPos;
-
-      if (pickerPos && pickerPos.row != null && pickerPos.col != null) {
-        const row = pickerPos.row;
-        const col = pickerPos.col;
-        const pixelColor = this._getPixelColor(row, col);
-        if (pixelColor) {
-          const c = String(pixelColor).toUpperCase();
-          if (c && c !== '#FFFFFF') {
-            finalColor = c;
-          }
-        }
+      // Stored beads already have a material. Only a sampled background
+      // needs matching to the active kit. White is also the magnifier's placeholder.
+      let selectedColor = pickerPos && this._getPixelColor(pickerPos.row, pickerPos.col);
+      if (!selectedColor && pickedColor && pickedColor !== '#FFFFFF' && Array.isArray(this.data.colors) && this.data.colors.length) {
+        selectedColor = this._findNearestColor(pickedColor);
       }
-
-      if (!finalColor && pickedColor && pickedColor !== '#FFFFFF') {
-        finalColor = pickedColor;
-      }
-
-      if (finalColor) {
-        const nearestColor = this._findNearestColor(finalColor);
-        const colorItem = this._getColorItemByHex(nearestColor);
-        this.setData({
-          currentColor: nearestColor,
-          currentCode: colorItem ? colorItem.code : this.data.currentCode,
-          tool: 'pen'
-        });
+      if (selectedColor) {
+        this.setData({ currentColor: selectedColor, currentCode: this._getColorCode(selectedColor), tool: 'pen' });
         wx.vibrateShort({ type: 'light' });
         wx.showToast({ title: '已选取颜色', icon: 'success', duration: 1000 });
       }
@@ -2983,7 +3327,7 @@ Page({
     // 标准实现：直接由当前 transform 同步反算，不依赖异步 selector 回调
     const areaRect = this._canvasAreaRect;
     if (!areaRect) {
-      console.warn('[坐标转换] canvas-area rect 未初始化');
+      diagnostics.warn('[坐标转换] canvas-area rect 未初始化');
       return null;
     }
 
@@ -3011,7 +3355,7 @@ Page({
     const logicalY = relY / scale;
 
     const cellWidth = this.data.canvasWidth / this.data.gridSize;
-    const cellHeight = this.data.canvasHeight / this.data.gridSize;
+    const cellHeight = this.data.canvasHeight / (this.data.gridRows || this.data.gridSize);
 
     const col = Math.floor(logicalX / cellWidth);
     const row = Math.floor(logicalY / cellHeight);
@@ -3021,7 +3365,7 @@ Page({
       return { row, col, logicalX, logicalY, inBounds };
     }
 
-    if (col >= 0 && col < this.data.gridSize && row >= 0 && row < this.data.gridSize) {
+    if (col >= 0 && col < this.data.gridSize && row >= 0 && row < (this.data.gridRows || this.data.gridSize)) {
       return { row, col };
     }
     return null;
@@ -3092,7 +3436,7 @@ Page({
           const color = '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
           callback(color);
         } catch (err) {
-          console.error('从合成 Canvas 读取颜色失败:', err);
+          diagnostics.error('从合成 Canvas 读取颜色失败:', err);
           callback(null);
         }
       });
@@ -3177,7 +3521,7 @@ Page({
             0, 0, srcW * scale, srcH * scale
           );
         } catch (err) {
-          console.error('从合成 Canvas 裁剪失败:', err);
+          diagnostics.error('从合成 Canvas 裁剪失败:', err);
         }
         
         this._drawMagnifierGrid(ctx, magnifierSize);
@@ -3197,7 +3541,7 @@ Page({
         const bgImageRect = this._normalizeRect(res && res[3] ? res[3] : null);
 
         if (!containerRect) {
-          console.error('无法获取 canvas-area');
+          diagnostics.error('无法获取 canvas-area');
           callback(null);
           return;
         }
@@ -3209,7 +3553,7 @@ Page({
           .node()
           .exec((res2) => {
             if (!res2 || !res2[0]) {
-              console.error('无法获取 compositeCanvas');
+              diagnostics.error('无法获取 compositeCanvas');
               callback(null);
               return;
             }
@@ -3258,7 +3602,7 @@ Page({
       .node()
       .exec((res) => {
         if (!res || !res[0]) {
-          console.error('无法获取 tempCanvas2d');
+          diagnostics.error('无法获取 tempCanvas2d');
           callback();
           return;
         }
@@ -3330,7 +3674,7 @@ Page({
 
   _drawCanvasToComposite(ctx, containerRect, canvasWrapperRect) {
     if (!this._canvas || !canvasWrapperRect) {
-      console.error('_drawCanvasToComposite 失败:', { hasCanvas: !!this._canvas, hasRect: !!canvasWrapperRect });
+      diagnostics.error('_drawCanvasToComposite 失败:', { hasCanvas: !!this._canvas, hasRect: !!canvasWrapperRect });
       return;
     }
 
@@ -3343,7 +3687,7 @@ Page({
     const sourceCanvasHeight = this._canvas.height || this.data.canvasHeight;
 
     if (dw <= 0 || dh <= 0 || sourceCanvasWidth <= 0 || sourceCanvasHeight <= 0) {
-      console.error('合成画布尺寸无效:', { dw, dh, sourceCanvasWidth, sourceCanvasHeight });
+      diagnostics.error('合成画布尺寸无效:', { dw, dh, sourceCanvasWidth, sourceCanvasHeight });
       return;
     }
 
@@ -3358,7 +3702,7 @@ Page({
     const visibleDh = dh - clipTop - clipBottom;
 
     if (visibleDw <= 0 || visibleDh <= 0) {
-      console.error('合成画布可见区域无效:', { visibleDw, visibleDh });
+      diagnostics.error('合成画布可见区域无效:', { visibleDw, visibleDh });
       return;
     }
 
@@ -3374,7 +3718,7 @@ Page({
         visibleDx, visibleDy, visibleDw, visibleDh
       );
     } catch (err) {
-      console.error('绘制画布到合成图失败:', err);
+      diagnostics.error('绘制画布到合成图失败:', err);
     }
   },
 
@@ -3437,7 +3781,7 @@ Page({
       
       ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
     } catch (err) {
-      console.error('绘制背景图到放大镜失败:', err);
+      diagnostics.error('绘制背景图到放大镜失败:', err);
     }
   },
 
@@ -3514,7 +3858,7 @@ Page({
         0, 0, srcW * scale, srcH * scale
       );
     } catch (err) {
-      console.error('绘制画布到放大镜失败:', err);
+      diagnostics.error('绘制画布到放大镜失败:', err);
     }
   },
 
@@ -3556,7 +3900,7 @@ Page({
       for (let dx = -half; dx <= half; dx++) {
         const r = centerRow + dy;
         const c = centerCol + dx;
-        if (r >= 0 && r < this.data.gridSize && c >= 0 && c < this.data.gridSize) {
+        if (r >= 0 && r < (this.data.gridRows || this.data.gridSize) && c >= 0 && c < this.data.gridSize) {
           const cellColor = this._getPixelColor(r, c) || '#FFFFFF';
           row.push(cellColor);
         } else {
@@ -3647,6 +3991,7 @@ Page({
     }
     
     const { tool, currentColor, symmetry, gridSize, brushSize } = this.data;
+    const gridRows = this.data.gridRows || gridSize;
     
     // 完美版：画笔和填充工具需要选择颜色，橡皮擦和吸色工具不需要
     if ((tool === 'pen' || tool === 'fill') && (!currentColor || currentColor === '')) {
@@ -3657,11 +4002,10 @@ Page({
     const { skipRender = false, skipStats = false, changedCells = null } = options;
     if (tool === 'picker') {
       const pickedColor = this._getPixelColor(row, col);
-      if (pickedColor && pickedColor !== '#FFFFFF') {
-        const colorItem = this._getColorItemByHex(pickedColor);
+      if (pickedColor) {
         this.setData({
           currentColor: pickedColor,
-          currentCode: colorItem ? colorItem.code : this.data.currentCode,
+          currentCode: this._getColorCode(pickedColor),
           tool: 'pen'
         });
       }
@@ -3688,6 +4032,7 @@ Page({
 
     // 增量更新颜色统计 + 记录到撤销栈
     const updateCell = (r, c) => {
+      if (r < 0 || r >= gridRows || c < 0 || c >= gridSize) return;
       const oldValue = this._getPixelColor(r, c);
       const oldColor = this._normalizeColor(oldValue);
       const newColor = this._normalizeColor(color);
@@ -3724,7 +4069,7 @@ Page({
       for (let dx = -half; dx <= half; dx++) {
         const r = row + dy;
         const c = col + dx;
-        if (r >= 0 && r < gridSize && c >= 0 && c < gridSize) {
+        if (r >= 0 && r < gridRows && c >= 0 && c < gridSize) {
           updateCell(r, c);
           // 对称只对画笔工具生效，橡皮擦和填充不参与对称
           if (symmetry && tool === 'pen') {
@@ -3770,6 +4115,7 @@ Page({
     if (isSameColor) return false;
 
     const { gridSize } = this.data;
+    const gridRows = this.data.gridRows || gridSize;
     const stack = [[startRow, startCol]];
     const visited = new Set();
     this._ensurePixelStoreFromGrid();
@@ -3785,7 +4131,7 @@ Page({
       const [r, c] = stack.pop();
       const key = r + ',' + c;
       if (visited.has(key)) continue;
-      if (r < 0 || r >= gridSize || c < 0 || c >= gridSize) continue;
+      if (r < 0 || r >= gridRows || c < 0 || c >= gridSize) continue;
 
       // 修复：使用 colorEquals 判断颜色是否匹配
       if (!colorEquals(this._getPixelColor(r, c), targetColor)) continue;
@@ -3803,6 +4149,9 @@ Page({
     const record = this._history.undo();
     if (!record) return;
 
+    this._hasUnsavedChanges = true;
+    this._syncNativeExitGuard();
+
     this._applyHistoryRecord(record);
     this._rebuildColorStatsFromGrid();
     this._drawFullGrid();
@@ -3817,6 +4166,9 @@ Page({
     if (!this._history) this._history = new HistoryManager();
     const record = this._history.redo();
     if (!record) return;
+
+    this._hasUnsavedChanges = true;
+    this._syncNativeExitGuard();
 
     this._applyHistoryRecord(record);
     this._rebuildColorStatsFromGrid();
@@ -3860,6 +4212,7 @@ Page({
     if (!meta || typeof meta !== 'object') return;
 
     const nextGridSize = meta.gridSize || this.data.gridSize;
+    const nextGridRows = meta.gridRows || meta.gridSize || this.data.gridRows || nextGridSize;
     const nextScale = meta.canvasScale == null ? this.data.canvasScale : meta.canvasScale;
     const updates = {
       canvasOffsetX: meta.canvasOffsetX == null ? this.data.canvasOffsetX : meta.canvasOffsetX,
@@ -3874,22 +4227,26 @@ Page({
       backgroundMirror: meta.backgroundMirror == null ? this.data.backgroundMirror : meta.backgroundMirror,
       locked: meta.locked == null ? this.data.locked : meta.locked,
       showBackground: meta.showBackground == null ? this.data.showBackground : meta.showBackground,
-      backgroundImage: meta.backgroundImage == null ? this.data.backgroundImage : meta.backgroundImage
+      backgroundImage: meta.backgroundImage == null ? this.data.backgroundImage : meta.backgroundImage,
+      backgroundImageWidth: meta.backgroundImageWidth == null ? this.data.backgroundImageWidth : meta.backgroundImageWidth,
+      backgroundImageHeight: meta.backgroundImageHeight == null ? this.data.backgroundImageHeight : meta.backgroundImageHeight
     };
 
-    if (nextGridSize !== this.data.gridSize) {
-      const layout = this._getSnappedCanvasLayout(nextGridSize);
+    if (nextGridSize !== this.data.gridSize || nextGridRows !== (this.data.gridRows || this.data.gridSize)) {
+      const layout = this._getSnappedCanvasLayout(nextGridSize, nextGridRows);
       const canvasSize = layout.canvasSize;
       this._layoutRenderDpr = layout.renderDpr;
       this._renderResolutionKey = '';
       updates.gridSize = nextGridSize;
-      updates.canvasWidth = canvasSize;
-      updates.canvasHeight = canvasSize;
+      updates.gridRows = nextGridRows;
+      updates.canvasWidth = layout.canvasWidth;
+      updates.canvasHeight = layout.canvasHeight;
       updates.coordinateCellSize = layout.coordinateCellSize;
       updates.boardInset = layout.boardInset;
       updates.boardCanvasWidth = layout.boardCanvasWidth;
       updates.boardCanvasHeight = layout.boardCanvasHeight;
       updates.gridCellSize = layout.cellSize;
+      updates.maxCanvasScale = this._getMaxScale(layout.canvasWidth, layout.cellSize);
       updates.majorGridSizePx = layout.cellSize * 5;
       this._cellSize = layout.cellSize;
     }
@@ -3918,6 +4275,7 @@ Page({
         });
       },
       fail: () => {
+        if (this.data.backgroundImage !== src) return;
         this.setData({
           backgroundImageWidth: 0,
           backgroundImageHeight: 0
@@ -3927,36 +4285,60 @@ Page({
   },
 
   onChooseBackground() {
+    if (!patternOp.current(this) || this._patternVisible === false || this.data.editBlocked) return;
+    const operation = { context: this._captureDrawSaveContext() };
+    this._backgroundPickOperation = operation;
+    const current = () => this._backgroundPickOperation === operation
+      && this._patternVisible !== false && patternOp.current(this)
+      && this._isDrawSaveContextCurrent(operation.context);
+    const rejectImage = () => {
+      if (!current()) return;
+      this._backgroundPickOperation = null;
+      wx.showToast({ title: '图片无法读取，原背景和画布已保留', icon: 'none' });
+    };
     wx.chooseImage({
       count: 1,
       sizeType: ['compressed'],
       sourceType: ['album', 'camera'],
       success: (res) => {
-        this._saveState();
-        this._magnifierBgImage = null;
-        this._magnifierBgSrc = '';
-        this._updateBackgroundImageInfo(res.tempFilePaths[0]);
-        
-        this.setData({ 
-          backgroundImage: res.tempFilePaths[0],
-          showBackground: true,
-          backgroundMirror: false
-        }, () => {
-          // 重新绘制画布以应用透明背景
-          this._drawFullGrid();
-          this._commitState('background');
+          if (!current()) return;
+          const src = res && Array.isArray(res.tempFilePaths) && res.tempFilePaths[0];
+          if (typeof src !== 'string' || !src) { rejectImage(); return; }
+          // Native selection does not prove decoding succeeded. Stage metadata
+          // before changing either the current background or its undo snapshot.
+          wx.getImageInfo({
+            src,
+            success: (info) => {
+              if (!current()) return;
+              if (!info || !Number.isSafeInteger(info.width) || info.width <= 0
+                  || !Number.isSafeInteger(info.height) || info.height <= 0) { rejectImage(); return; }
+              this._saveState();
+              this._magnifierBgImage = null;
+              this._magnifierBgSrc = '';
+              this.setData({ backgroundImage: src, backgroundImageWidth: info.width,
+                backgroundImageHeight: info.height, showBackground: true, backgroundMirror: false }, () => {
+                if (this._patternVisible !== false && patternOp.current(this)
+                    && this._isDrawSaveContextCurrent(operation.context) && this.data.backgroundImage === src) this._drawFullGrid();
+              });
+              // setData updates this.data synchronously; commit dimensions and
+              // image together, before a later native selection can intervene.
+              this._commitState('background');
+              this._backgroundPickOperation = null;
+              wx.showToast({ title: '背景图已添加', icon: 'success' });
+            },
+            fail: rejectImage
         });
-        
-        wx.showToast({ title: '背景图已上传', icon: 'success' });
       },
       fail: (err) => {
-        console.error('背景图上传失败:', err);
-        wx.showToast({ title: '上传失败', icon: 'none' });
+          if (!current()) return;
+          if (err && /cancel/i.test(String(err.errMsg || ''))) { this._backgroundPickOperation = null; return; }
+          rejectImage();
       }
     });
   },
 
   onClearBackground() {
+    this._backgroundPickOperation = null;
     this._saveState();
     this._magnifierBgImage = null;
     this._magnifierBgSrc = '';
@@ -3975,22 +4357,12 @@ Page({
   },
 
   _getColorCode(hex) {
-    // 优先使用真实色号映射表（AI结果传入的色号或API加载的色号）
-    if (this._hexCodeMap && this._hexCodeMap[String(hex).toUpperCase()]) {
-      return this._hexCodeMap[String(hex).toUpperCase()];
-    }
-    // 回退：从 colorsWithCode 中查找（API加载的品牌色卡）
-    const match = this._getColorItemByHex(hex);
-    if (match && match.code) return match.code;
-    // 最终回退：使用索引合成色号
-    const index = this.data.colors.indexOf(hex);
-    if (index >= 0) {
-      const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-      const letter = letters[Math.floor(index / 10)] || 'A';
-      const num = (index % 10) + 1;
-      return letter + num.toString().padStart(2, '0');
-    }
-    return 'C01';
+    const code = this._getOverlayColorCodeMap()[String(hex).toUpperCase()];
+    if (code) return code;
+    // A missing historical code is unknown, not an arbitrary MARD A01/C01.
+    // Keep distinct custom colours distinct through save/export/reopen.
+    const rgb = String(hex || '').replace('#', '').toUpperCase();
+    return /^[0-9A-F]{6}$/.test(rgb) ? `HEX_${rgb}` : '';
   },
 
   onOpenColorDetail() {
@@ -4037,31 +4409,218 @@ Page({
     });
   },
 
-  onSave() {
-    ensureProfileComplete().then((ok) => {
-      if (!ok) return;
-      this._startSaveDraft();
+  onDrawLoginVisibilityChange(event) {
+    const visible = !!(event.detail && event.detail.visible);
+    if (this.data.drawLoginVisible === visible) return;
+    // Keep mounted canvas nodes, PixelStore, history and viewport intact.
+    this.setData({ drawLoginVisible: visible }, () => {
+      if (!visible && patternOp.current(this) && this._patternVisible !== false) {
+        this._updateCanvasAreaRect();
+        this._updateCanvasRect();
+        this._drawFullGrid({ skipResolutionSync: true });
+      }
     });
+  },
+
+  _drawSaveDocumentIdentity() {
+    return JSON.stringify(['source', 'sourceRecordType', 'storageKey', 'editingDraftId',
+      'editingBoxId', 'editingSourceBoxId', 'editingHistoryId', 'editingTaskId']
+      .map(key => String(this.data[key] || '')));
+  },
+
+  _captureDrawSaveContext() {
+    return { owner: this._patternOwner,
+      generation: this._drawDocumentGeneration || 0, identity: this._drawSaveDocumentIdentity() };
+  },
+
+  _isDrawSaveContextDocument(context) {
+    return !!context && !this._patternDestroyed && context.owner === this._patternOwner
+      && context.generation === (this._drawDocumentGeneration || 0)
+      && context.identity === this._drawSaveDocumentIdentity();
+  },
+
+  _isDrawSaveContextCurrent(context) {
+    return patternOp.current(this) && this._isDrawSaveContextDocument(context);
+  },
+
+  onSave() {
+    if (this.data.editBlocked || this._flowBoardSaveBusy || this._drawSaveIntent || this._saveNameDialog || this._draftActionSheet) return;
+    if (!storage.get(storage.KEYS.SESSION_ID, '')) { this._requestDrawSaveLogin('draft'); return; }
+    this._checkpointDrawRecovery();
+    const intent = this._captureDrawSaveContext();
+    this._drawSaveIntent = intent;
+    return ensureProfileComplete().then((ok) => {
+      if (this._drawSaveIntent !== intent || !this._isDrawSaveContextDocument(intent)) return;
+      if (!ok) { this._showExpiredDrawSession(); return; }
+      if (!this._isDrawSaveContextCurrent(intent) || this._patternVisible === false) return;
+      this._startSaveDraft();
+    }).catch((err) => { if (this._isDrawSaveContextDocument(intent) && !this._showExpiredDrawSession() && patternOp.current(this)) showRequestErrorToast(err, '登录状态未读取，请重试'); }).finally(() => { if (this._drawSaveIntent === intent) this._drawSaveIntent = false; });
   },
 
   onSaveToBox() {
-    ensureProfileComplete().then((ok) => {
-      if (!ok) return;
-      if (this.data.editingBoxId) {
+    if (this.data.editBlocked || this._flowBoardSaveBusy || this._drawSaveIntent || this._saveNameDialog || this._draftActionSheet) return;
+    if (!storage.get(storage.KEYS.SESSION_ID, '')) { this._requestDrawSaveLogin('box'); return; }
+    this._checkpointDrawRecovery();
+    if (this._protocolPendingFor('box')) return this._runProtocolSave('box');
+    if (this._boxSaveUncertain) { this._showBoxSaveRecovery('旧版保存结果尚未确认。请先核对我的图纸，不能生成新键重发。'); return; }
+    const intent = this._captureDrawSaveContext();
+    this._drawSaveIntent = intent;
+    return ensureProfileComplete().then(async (ok) => {
+      if (this._drawSaveIntent !== intent || !this._isDrawSaveContextDocument(intent)) return;
+      if (!ok) { this._showExpiredDrawSession(); return; }
+      if (!this._isDrawSaveContextCurrent(intent) || this._patternVisible === false) return;
+      const directRevision = this.data.sourceRecordType === 'DIRECT_IMAGE';
+      const aiRevision = saveProtocol.wireId(this.data.editingSourceBoxId) && ['AI', 'EDIT'].includes(this.data.sourceRecordType)
+        && !this._boxOwnedSaveId && !this.data.editingBoxId;
+      if (directRevision || aiRevision) {
+        if (this._protocolPendingFor('draft')) {
+          this._showBoxSaveRecovery('上次草稿保存尚待确认。请先核对原保存，再打开草稿预览。');
+        } else if (this.data.editingDraftId && this._recoverySavedClean && !this._hasUnsavedChanges) {
+          this._openRevisionPreview(this.data.editingDraftId);
+        } else {
+          this._promptNameAndSave('revision', directRevision && this.data.editingDraftId ? 'overwrite' : 'new');
+        }
+        return;
+      }
+      const confirmedReceipt = this._getConfirmedBoxReceipt();
+      if (!confirmedReceipt && !this._protocolBoxReceipt && (this._boxOwnedSaveId || this.data.editingBoxId)) {
+        const canCopy = !!this.data.editingDraftId && !this.data.editingSourceUrl;
+        this._showBoxSaveRecovery(canCopy
+          ? '此草稿未记录关联图纸的绘图版本，不能直接覆盖原图纸。可以另存新图纸，或继续保存草稿。'
+          : '无法确认关联图纸的绘图版本。当前修改仍保留，请保存草稿或到我的图纸核对原件。', canCopy);
+        return;
+      }
+      const boxName = confirmedReceipt ? confirmedReceipt.name : (this.data.editingName || '拼豆图纸');
+      if ((this._protocolBoxReceipt && this._protocolBoxReceipt.signature === saveProtocol.drawingSignature(this._buildBoxSavePayload(boxName))) || (!this._protocolBoxReceipt && confirmedReceipt && confirmedReceipt.signature === boxReceipt.contentSignature(this._buildBoxSavePayload(boxName)))) {
+        // Local content equality alone cannot prove that the remote box still exists.
+        const cached = this._protocolBoxReceipt;
+        if (!cached || !saveProtocol.wireId(cached.id)) {
+          this._showBoxSaveRecovery('旧版回执缺少版本信息，请到我的图纸核对。画板仍保留。', true); return;
+        }
+        const live = await this._ownedRequest.get('/box/detail/' + cached.id);
+        if (!this._isDrawSaveContextCurrent(intent) || this._patternVisible === false || this._protocolBoxReceipt !== cached) return;
+        if (!live || String(live.id) !== cached.id || live.drawingRevision !== cached.revision
+            || cached.signature !== saveProtocol.drawingSignature(this._buildBoxSavePayload(boxName))) {
+          this._showBoxSaveRecovery('云端图纸已更新或无法确认。画板仍保留，请核对原件或另存副本。', true); return;
+        }
         wx.showToast({ title: '已保存到图纸箱', icon: 'none' });
         return;
       }
+      if (this._boxOwnedSaveId) {
+        this._saveNameDialog = true;
+        wx.showModal({ title: '更新当前图纸', content: `保存修改到「${boxName}」，不新增占位。草稿名称与原来源图纸仍保留。`, confirmText: '更新图纸',
+          complete: () => { this._saveNameDialog = false; },
+          success: (res) => { if (res.confirm && this._isDrawSaveContextCurrent(intent) && this._patternVisible !== false) this._saveToBox(boxName); } });
+        return;
+      }
+      const status = await this._ownedRequest.get('/privilege/check/pattern-box');
+      if (!this._isDrawSaveContextCurrent(intent) || this._patternVisible === false) return;
+      if (!status || typeof status.canAdd !== 'boolean') throw new Error('图纸空间暂未读取，请稍后重试。');
+      if (!status.canAdd) { this._showBoxSaveRecovery(`图纸箱已满（${status.current}/${status.limit}）。当前作品没有入箱，可以保存草稿或预览导出。`); return; }
       this._promptNameAndSave('box');
+    }).catch((err) => { if (!this._isDrawSaveContextDocument(intent)) return; if (!this._showExpiredDrawSession() && patternOp.current(this)) showRequestErrorToast(err, '图纸空间检查失败'); }).finally(() => { if (this._drawSaveIntent === intent) this._drawSaveIntent = false; });
+  },
+
+  _showBoxSaveRecovery(message, allowCopy = false) {
+    const saved = this._checkpointDrawRecovery();
+    this.setData({ loading: false, boxSaveMessage: message, showBoxSaveRecovery: true, boxRecoverySaved: saved,
+      canSaveBoxCopy: allowCopy && !this._protocolPendingFor('box') && !this.data.editingSourceUrl });
+  },
+  onBoxRecoveryCopy() {
+    if (!this.data.canSaveBoxCopy || this._flowBoardSaveBusy || this._protocolPendingFor('box')) return;
+    this._promptNameAndSave('box', 'copy');
+  },
+  onKeepDrawing() { this.setData({ showBoxSaveRecovery: false }); },
+  onBoxRecoveryDraft() { this.setData({ showBoxSaveRecovery: false }); this.onSave(); },
+  onBoxRecoveryExport() { this.setData({ showBoxSaveRecovery: false }); this.onExport(); },
+  onManageDrawings() {
+    if (!this._checkpointDrawRecovery()) {
+      this.setData({ boxRecoverySaved: false, boxSaveMessage: '本机备份尚未成功，当前画板仍在。请先保存草稿或预览导出，暂时不要离开。' });
+      return;
+    }
+    require('../../utils/flow-navigation').open('/pages/my-patterns/my-patterns', { fail: () => {
+      if (patternOp.current(this)) this.setData({ boxSaveMessage: '我的图纸未打开，当前画板和本机备份仍保留。' });
+    } });
+  },
+
+  _requestDrawSaveLogin(kind) {
+    if (this._drawSaveLoginIntent || this._patternOwner !== '' || this._patternDestroyed || this._patternVisible === false) return;
+    const intent = this._drawSaveLoginIntent = { kind };
+    require('../../utils/login-trigger').showLogin(() => {
+      if (this._drawSaveLoginIntent !== intent || this._patternDestroyed || this._patternVisible === false) return;
+      this._drawSaveLoginIntent = null;
+      // The public handler performs the existing explicit guest claim first.
+      // No account-owned server draft is transferred by this continuation.
+      if (intent.kind === 'box') this.onSaveToBox(); else this.onSave();
     });
+  },
+  onDrawLoginClosed() { this._drawSaveLoginIntent = null; },
+
+  // These recovery-only controls intentionally do not claim an expired owner.
+  // A new board resolves its own authenticated profile ID before reading a cache.
+  dismissDrawLogin() { this._drawSaveLoginIntent = null; this._drawRecoveryLoginPending = false; },
+
+  _checkpointDrawRecovery(allowExpired = false) {
+    this._drawRecoveryCheckpoint = false;
+    const expiredOwner = allowExpired && this.data.drawSessionExpired && this._patternOwner
+      && !storage.get(storage.KEYS.SESSION_ID, '');
+    if ((!patternOp.current(this) && !expiredOwner) || this._patternDestroyed || !this._recoveryStorageKey) return false;
+    try {
+      const payload = this._buildLocalRecoverySnapshot();
+      if (!payload || !payload.state) return false;
+      // Use the throwing native API: storage.set deliberately swallows full-disk errors.
+      this._writeLocalRecoveryPayload(payload);
+      this._drawRecoveryCheckpoint = true;
+    } catch (error) { this._setLocalRecoveryFeedback({localRecoveryError: error && error.code === 'RECOVERY_CONFLICT' ? '其他画板的备份已保留。请先导出当前作品，再返回恢复并处理原备份。' : '本机备份未保存，请先导出当前作品后再退出。'}); }
+    return this._drawRecoveryCheckpoint;
+  },
+
+  _showExpiredDrawSession() {
+    if (!this._patternOwner || storage.get(storage.KEYS.SESSION_ID, '') || this._patternDestroyed || this._patternVisible === false) return false;
+    this._patternSetData({ loading: false, drawSessionExpired: true,
+      drawRecoverySaved: this._drawRecoveryCheckpoint === true, drawSessionRecoveryError: '' });
+    return true;
+  },
+
+  retryExpiredDrawingRecovery() {
+    if (!this.data.drawSessionExpired || this._patternDestroyed || this._patternVisible === false) return;
+    const saved = this._checkpointDrawRecovery(true);
+    this._patternSetData({ drawRecoverySaved: saved, drawSessionRecoveryError: saved ? ''
+      : '暂存未成功。当前内容仍保留在此页，返回或重新打开前请确认是否放弃。' });
+  },
+
+  resumeExpiredDrawing() {
+    if (!this.data.drawSessionExpired || !this.data.drawRecoverySaved || this._patternDestroyed
+        || this._patternVisible === false || this._drawRecoveryLoginPending) return;
+    this._drawRecoveryLoginPending = true;
+    const reopen = () => {
+      if (!this._drawRecoveryLoginPending || this._patternDestroyed || this._patternVisible === false || !storage.get(storage.KEYS.SESSION_ID, '')) return;
+      this._drawRecoveryLoginPending = false;
+      this._setNativeExitGuard(false, () => {
+        if (this._patternDestroyed || this._patternVisible === false) return;
+        wx.redirectTo({ url: '/pages/draw/draw', fail: () => {
+        this._syncNativeExitGuard();
+        this._patternSetData({ drawSessionRecoveryError: '画板未重新打开，请重试。已暂存的内容仍保留。' });
+        } });
+      });
+    };
+    if (storage.get(storage.KEYS.SESSION_ID, '')) reopen();
+    else require('../../utils/login-trigger').showLogin(reopen);
   },
 
   _startSaveDraft() {
+    if (this._draftActionSheet || this._flowBoardSaveBusy) return;
+    if (this._protocolPendingFor('draft')) return this._runProtocolSave('draft');
+    const context = this._captureDrawSaveContext();
     const editingDraftId = this.data.editingDraftId;
     const editingBoxId = this.data.editingBoxId;
     if (editingDraftId) {
+      this._draftActionSheet = true;
       wx.showActionSheet({
+        complete: () => { this._draftActionSheet = false; },
         itemList: ['覆盖原草稿', '另存新草稿'],
         success: (res) => {
+          if (!this._isDrawSaveContextCurrent(context) || this._patternVisible === false) return;
           if (res.tapIndex === 0) this._saveDraft('', 'overwrite');
           if (res.tapIndex === 1) this._promptNameAndSave('draft', 'new');
         }
@@ -4069,9 +4628,12 @@ Page({
       return;
     }
     if (editingBoxId) {
+      this._draftActionSheet = true;
       wx.showActionSheet({
+        complete: () => { this._draftActionSheet = false; },
         itemList: ['关联当前图纸', '另存新草稿'],
         success: (res) => {
+          if (!this._isDrawSaveContextCurrent(context) || this._patternVisible === false) return;
           if (res.tapIndex === 0) this._saveDraft('', 'link-box');
           if (res.tapIndex === 1) this._promptNameAndSave('draft', 'new');
         }
@@ -4082,76 +4644,296 @@ Page({
   },
 
   _promptNameAndSave(type, saveMode) {
-    const title = type === 'box' ? '保存到图纸箱' : '保存草稿';
-    const defaultName = `拼豆图纸_${Date.now()}`;
+    if (this._saveNameDialog || !patternOp.current(this) || this._patternVisible === false) return;
+    this._saveNameDialog = true;
+    const context = this._captureDrawSaveContext();
+    const revision = type === 'revision';
+    const updateRevision = revision && saveMode === 'overwrite';
+    const title = updateRevision ? '更新修订草稿并预览' : revision ? '另存修订草稿并预览'
+      : type === 'box' ? (saveMode === 'copy' ? '另存新图纸，不覆盖原件' : '保存到我的图纸') : '保存草稿';
+    const defaultName = updateRevision && this.data.editingName || `拼豆图纸_${Date.now()}`;
     wx.showModal({
       title,
       editable: true,
-      placeholderText: '请输入名称',
+      placeholderText: revision ? '输入草稿名，预览后可存入我的图纸' : '请输入名称',
       content: '',
+      complete: () => { this._saveNameDialog = false; },
       success: (res) => {
-        if (!res.confirm) return;
+        if (!res.confirm || !this._isDrawSaveContextCurrent(context) || this._patternVisible === false) return;
         const input = String((res.content || '')).trim();
         const name = input || defaultName;
-        if (type === 'box') this._saveToBox(name);
+        if (type === 'box') this._saveToBox(name, saveMode === 'copy');
+        else if (revision) {
+          Promise.resolve(this._saveDraft(name, saveMode)).then(id => {
+            if (id && context.owner === this._patternOwner && context.generation === (this._drawDocumentGeneration || 0))
+              this._openRevisionPreview(id);
+          });
+        }
         else this._saveDraft(name, saveMode);
       }
     });
   },
 
-  _saveToBox(name) {
-    this.setData({ loading: true, loadingText: '保存到图纸箱...' });
-    const { gridSize, brand, sourceRecordType, editingDraftId, editingHistoryId, editingSourceUrl } = this.data;
-    if (!this._hasDrawableContent()) {
-      this.setData({ loading: false });
-      wx.showToast({ title: '画板还没有内容', icon: 'none' });
-      return;
-    }
-    const colorStats = this._buildColorStats();
-    const colorPalette = colorStats.map((s, idx) => ({
-      index: idx, id: s.id, name: s.name, hex: s.hex, r: s.r, g: s.g, b: s.b, count: s.count
-    }));
-    const { gridData, mappedPixelData } = this._buildPersistencePixelData(colorStats, colorPalette);
-
-    request.post('/box/save', {
-      name,
-      sourceType: sourceRecordType === 'AI' ? 'AI' : 'DRAW',
-      brand: brand || 'MARD',
-      colorCount: colorStats.length,
-      gridSize: gridSize,
-      mappedPixelData: JSON.stringify(mappedPixelData),
-      draftId: editingDraftId || null,
-      historyId: editingHistoryId || null,
-      sourceUrl: editingSourceUrl || ''
-    }).then((result) => {
-      const newBoxId = result && result.id ? result.id : (result && result.boxId ? result.boxId : (result && result.box && result.box.id ? result.box.id : null));
-      this.setData({ loading: false, editingBoxId: newBoxId || this.data.editingBoxId || '' });
-      this._hasUnsavedChanges = false;
-      this._clearLocalRecoveryDraft();
-      wx.showToast({ title: '已保存到图纸箱', icon: 'success' });
-      analytics.track('draw_save_result', {
-        result: 'success',
-        pattern_id: newBoxId || '',
-        pattern_source: 'draw'
-      }, { immediate: true });
-      analytics.track('pattern_box_save_result', {
-        result: 'success',
-        pattern_id: newBoxId || '',
-        pattern_source: 'draw'
-      });
-      showCapacityFullIfNeeded(result, { type: 'box' });
-    }).catch((err) => {
-      this.setData({ loading: false });
-      showRequestErrorToast(err, '保存失败');
-      analytics.track('draw_save_result', {
-        result: 'fail',
-        fail_reason: 'server_error',
-        pattern_source: 'draw'
-      }, { immediate: true });
+  _openRevisionPreview(id) {
+    const draftId = saveProtocol.wireId(id);
+    if (!draftId || String(this.data.editingDraftId) !== draftId || !patternOp.current(this)
+        || this._patternVisible === false || !this._recoverySavedClean || this._hasUnsavedChanges) return;
+    const context = this._captureDrawSaveContext();
+    require('../../utils/flow-navigation').open('/pages/preview/preview?sourceType=DRAFT&draftId=' + draftId, {
+      fail: () => {
+        if (this._isDrawSaveContextCurrent(context))
+          this._showBoxSaveRecovery('修订草稿已保存，预览未打开。请从我的草稿打开，再点「保存到我的图纸」。');
+      }
     });
   },
 
+  _getConfirmedBoxReceipt() {
+    return boxReceipt.restore(this._boxSaveReceipt, this._recoveryStorageKey,
+      this._boxOwnedSaveId, this._boxSavedPixelBaseline);
+  },
+
+  _buildBoxSavePayload(name) {
+    const { gridSize, brand, sourceRecordType, editingDraftId, editingHistoryId, editingSourceUrl } = this.data;
+    const colorStats = this._buildColorStats();
+    const colorPalette = colorStats.map((s, index) => ({
+      index, id: s.id, name: s.name, hex: s.hex, r: s.r, g: s.g, b: s.b, count: s.count
+    }));
+    const { mappedPixelData } = this._buildPersistencePixelData(colorStats, colorPalette);
+    return { name, sourceType: sourceRecordType === 'AI' ? 'AI' : 'DRAW', brand: brand || 'MARD',
+      colorCount: colorStats.length, gridSize: Math.max(gridSize, this.data.gridRows || gridSize),
+      mappedPixelData: JSON.stringify(mappedPixelData), draftId: editingDraftId || null,
+      historyId: editingHistoryId || null, taskId: this.data.editingTaskId || null, sourceUrl: editingSourceUrl || '',
+      sourceBoxId: this.data.editingSourceBoxId || null };
+  },
+
+  _protocolPendingFor(channel) {
+    return saveProtocol.restorePending(this._protocolPending && this._protocolPending[channel], this._recoveryStorageKey);
+  },
+
+  _setProtocolPending(channel, pending) {
+    this._protocolPending = { ...(this._protocolPending || {}), [channel]: pending || null };
+    this[channel === 'box' ? '_boxSaveUncertain' : '_draftSaveUncertain'] = !!pending;
+    this.setData({ hasProtocolPending: !!(this._protocolPending.box || this._protocolPending.draft) });
+  },
+
+  _persistProtocolPending(channel, pending) {
+    this._setProtocolPending(channel, pending);
+    if (!this._checkpointDrawRecovery()) return false;
+    try {
+      const stored = recovery.readSlot(this._recoveryStorageKey);
+      const value = stored && stored.provenance && stored.provenance.protocolPending;
+      const saved = saveProtocol.restorePending(value && value[channel], this._recoveryStorageKey);
+      return !!saved && saved.requestId === pending.requestId && saved.bodyText === pending.bodyText;
+    } catch (_) { return false; }
+  },
+
+  _confirmCloudDrawingOnly(context) {
+    if (!context.backgroundLocalOnly) return Promise.resolve(true);
+    return new Promise(resolve => wx.showModal({
+      title: '云端仅保存拼豆图纸',
+      content: '背景照片和位置暂不支持保存到云端；会继续保留在本机备份，预览导出也可使用。是否仅保存拼豆图纸？',
+      confirmText: '仅保存图纸',
+      success: result => resolve(!!result.confirm && this._isDrawSaveContextCurrent(context)),
+      fail: () => resolve(false)
+    }));
+  },
+
+  onRetryProtocolSave() {
+    const channel = this._protocolPendingFor('box') ? 'box' : 'draft';
+    if (!this._protocolPendingFor(channel)) return;
+    return this._runProtocolSave(channel);
+  },
+
+  _saveToBox(name, asCopy = false) {
+    if (this.data.editBlocked || this._flowBoardSaveBusy || !patternOp.current(this) || this._patternVisible === false) return;
+    if (this._protocolPendingFor('box')) return this._runProtocolSave('box');
+    if (this._boxSaveUncertain) { this._showBoxSaveRecovery('旧版保存结果尚未确认。不能生成新请求重发，请先核对我的图纸；画板和备份保留。'); return; }
+    if (!this._hasDrawableContent()) { wx.showToast({ title: '画板还没有内容', icon: 'none' }); return; }
+    const payload = this._buildBoxSavePayload(name || this.data.editingName || '拼豆图纸');
+    if (asCopy) payload.draftId = null;
+    const id = asCopy ? null : this._boxOwnedSaveId || this.data.editingBoxId;
+    if (id && !saveProtocol.wireId(id)) { this._showBoxSaveRecovery('图纸标识不能精确确认，当前修改保留，请重新打开原件。'); return; }
+    if (id) {
+      if (!saveProtocol.decimal(this._boxDrawingRevision, true)) {
+        this._showBoxSaveRecovery('旧备份缺少绘图版本。当前修改已保留，不能覆盖原件。请保存草稿或到我的图纸核对原件。', true); return;
+      }
+      payload.id = String(id);
+    }
+    return this._runProtocolSave('box', payload);
+  },
+
+  async _runProtocolSave(channel, payload) {
+    if (this.data.editBlocked || this._flowBoardSaveBusy || !patternOp.current(this) || this._patternVisible === false) return;
+    const context = this._captureDrawSaveContext();
+    // Bind the command's identity to its synchronous canvas snapshot, before any await.
+    const submitted = { signature: this._recoveryContentSignature(), revision: this._boxDrawingRevision,
+      displayName: payload && payload.name || this.data.editingName || '',
+      boxId: this.data.editingBoxId || '', backgroundLocalOnly: !!this.data.backgroundImage };
+    context.backgroundLocalOnly = submitted.backgroundLocalOnly;
+    const current = () => this._drawSaveOperation === context && this._isDrawSaveContextCurrent(context);
+    this._drawSaveOperation = context;
+    this._flowBoardSaveBusy = true;
+    this.setData({ loading: true, loadingText: '确认保存...' });
+    let pending = this._protocolPendingFor(channel);
+    let hadUnknown = !!(pending && pending.hadUnknown);
+    let sent = false;
+    try {
+      if (!pending) {
+        // Only an explicit manual-revision handoff may detach trusted provenance.
+        // A live task/history/AI marker must never disappear through a legacy DTO projection.
+        const sourceType = String(this.data.sourceRecordType || '').toUpperCase();
+        const matchesSourceBox = payload.sourceBoxId && String(payload.sourceBoxId) === String(this.data.editingSourceBoxId);
+        const matchesHistory = payload.sourceHistoryId && String(payload.sourceHistoryId) === String(this.data.editingHistoryId);
+        const trustedDraft = channel === 'draft' && (matchesSourceBox && ['AI', 'EDIT', 'DIRECT_IMAGE'].includes(sourceType)
+          || matchesHistory && sourceType === 'DIRECT_IMAGE');
+        if (!trustedDraft && (this.data.editingTaskId || this.data.editingHistoryId
+            || ['AI', 'EDIT', 'TASK', 'HISTORY', 'DIRECT_IMAGE'].includes(sourceType))) {
+          throw new Error('此作品仍关联可信来源，请使用来源专用保存流程；当前画板保留，不会转为普通新增。');
+        }
+        if (channel === 'draft' && !trustedDraft && (this.data.editingSourceUrl || payload.sourceUrl)) {
+          const error = new Error(saveProtocol.SOURCE_URL_MESSAGE); error.code = 'SOURCE_URL_NOT_SUPPORTED'; throw error;
+        }
+        if (this[channel === 'box' ? '_boxSaveUncertain' : '_draftSaveUncertain']) throw new Error('旧保存结果未确认，请先核对原件；不能换键重发。');
+        const operation = channel === 'draft' ? (trustedDraft ? 'DRAFT_TRUSTED_CREATE_V1' : 'DRAFT_CREATE_V1') : payload.id ? 'BOX_DRAWING_UPDATE_V2' : 'BOX_CREATE_V1';
+        const capability = await this._ownedRequest.get('/save-protocol-capability');
+        if (!current()) return;
+        if (!saveProtocol.supports(capability, operation)) throw new Error('当前服务尚未开放安全保存。修改已保留，请稍后重试或导出。');
+        if (!await this._confirmCloudDrawingOnly(context) || !current()) return;
+        const requestId = await saveProtocol.randomRequestId(wx);
+        if (!current()) return;
+        const cloudPayload = { ...payload }; // Consent above covers this explicit projection.
+        delete cloudPayload.backgroundState;
+        const body = saveProtocol.command(operation, requestId, cloudPayload, operation === 'BOX_DRAWING_UPDATE_V2' ? submitted.revision : undefined);
+        pending = saveProtocol.makePending(operation, body, this._recoveryStorageKey, {
+          signature: submitted.signature, displayName: submitted.displayName,
+          boxId: submitted.boxId, backgroundLocalOnly: submitted.backgroundLocalOnly
+        });
+        if (!this._persistProtocolPending(channel, pending)) {
+          this._setProtocolPending(channel, null);
+          throw new Error('本机请求备份未成功，尚未发送。画板仍保留，请先导出。');
+        }
+      } else {
+        // Recovery always resolves the frozen old command, never the current canvas.
+        try {
+          const receipt = await this._ownedRequest.get('/save-requests/' + pending.operation + '/' + pending.requestId, undefined, saveProtocol.requestHeaders(pending));
+          if (!current()) return;
+          const terminal = saveProtocol.validateReceipt(pending, receipt);
+          if (terminal) return this._applyProtocolReceipt(channel, pending, terminal);
+          throw new Error('查询回执不完整，原保存请求仍保留。');
+        } catch (error) {
+          const terminal = saveProtocol.validateReceipt(pending, error && error.data);
+          if (terminal && current()) return this._applyProtocolReceipt(channel, pending, terminal);
+          if (!current()) throw error;
+          if (!(error.statusCode === 404 || error.errorKey === 'NOT_FOUND' || (error.data && error.data.errorKey === 'NOT_FOUND'))) throw error;
+          // NOT_FOUND is not proof of no write; continue only with the original key/body.
+        }
+      }
+      if (!current() || this._patternVisible === false) return;
+      hadUnknown = pending.hadUnknown;
+      pending = { ...pending, hadUnknown: true };
+      if (!this._persistProtocolPending(channel, pending)) throw new Error('本机请求备份未成功，暂不重发；原请求仍保留。');
+      sent = true;
+      const result = await this._ownedRequest.post(saveProtocol.OPERATIONS[pending.operation].route, JSON.parse(pending.bodyText), saveProtocol.requestHeaders(pending));
+      if (!current()) return;
+      const terminal = saveProtocol.validateReceipt(pending, result);
+      if (!terminal) throw new Error('保存回执不匹配，结果仍待确认；原请求和画板保留。');
+      return this._applyProtocolReceipt(channel, pending, terminal);
+    } catch (error) {
+      const sameDocument = this._drawSaveOperation === context && this._isDrawSaveContextDocument(context);
+      if (!sameDocument) return;
+      const terminal = saveProtocol.validateReceipt(pending, error && error.data);
+      if (current() && terminal) return this._applyProtocolReceipt(channel, pending, terminal);
+      // A 401 on the first dispatch proves only that dispatch did not write.
+      // Never clear an earlier UNKNOWN because a subsequent retry was denied.
+      if (sent && !hadUnknown && saveProtocol.firstDispatchRefused(error)) this._setProtocolPending(channel, null);
+      if (this._showExpiredDrawSession()) {
+        const saved = this._checkpointDrawRecovery(true);
+        this._patternSetData({ drawRecoverySaved: saved }); return;
+      }
+      if (!current()) return;
+      this._checkpointDrawRecovery();
+      const unresolved = this._protocolPendingFor(channel);
+      this._showBoxSaveRecovery(unresolved
+        ? '保存结果尚未确认，原请求和当前画板均已保留。可点“核对并重试原保存”；继续编辑不会改动原请求。'
+        : (error.message || '保存未完成，当前画板保留。'));
+    } finally {
+      if (this._drawSaveOperation === context) {
+        this._drawSaveOperation = null; this._flowBoardSaveBusy = false;
+        if (patternOp.current(this)) this.setData({ loading: false });
+      }
+    }
+  },
+
+  _applyProtocolReceipt(channel, pending, terminal) {
+    if (!patternOp.current(this) || pending.ownerKey !== this._recoveryStorageKey || !saveProtocol.validateReceipt(pending, terminal)) return;
+    this._setProtocolPending(channel, null);
+    if (terminal.outcome === 'REJECTED') {
+      this._checkpointDrawRecovery();
+      const conflict = ['DRAWING_VERSION_CONFLICT', 'DRAWING_NOT_EDITABLE', 'RESOURCE_NOT_AVAILABLE'].includes(terminal.errorKey);
+      if (terminal.errorKey === 'PALETTE_MISMATCH') {
+        this._showBoxSaveRecovery('色板与图纸不匹配，未保存。画板已保留，请核对品牌和色号后重试。'); return;
+      }
+      if (terminal.errorKey === 'CAPACITY_FULL') {
+        this._showBoxSaveRecovery('图纸或草稿空间已满。请查看我的图纸与草稿，整理空间后再保存。当前画板保留。'); return;
+      }
+      this._showBoxSaveRecovery(terminal.errorKey === 'SOURCE_URL_NOT_SUPPORTED' ? saveProtocol.SOURCE_URL_MESSAGE : conflict
+        ? '图纸版本已变化或原件不可覆盖。当前修改保留，请核对原件或明确另存；不会自动采用新版本覆盖。'
+        : '本次保存未完成（' + terminal.errorKey + '）。当前修改保留；再次确认保存会建立新的请求。', conflict && channel === 'box');
+      return;
+    }
+    if (terminal.currentResourceState !== 'AVAILABLE') {
+      this._checkpointDrawRecovery();
+      this._showBoxSaveRecovery('原请求当时已保存，但该作品目前已删除、过期或状态未确认。不会重新绑定或自动重建，当前修改保留。', channel === 'box');
+      return;
+    }
+    if (!saveProtocol.receiptStillCurrent(terminal)) {
+      // Retain a link only, never adopt the newer revision as an edit baseline.
+      // A second tap must not silently create a second resource.
+      if (channel === 'box') {
+        this._boxOwnedSaveId = ''; this._protocolBoxReceipt = null; this._boxSaveReceipt = null;
+        this._boxDrawingRevision = null; this._boxSavedPixelBaseline = '';
+        this.setData({ editingBoxId: terminal.id });
+      } else {
+        this._draftWriteToken = null; this.setData({ editingDraftId: terminal.id });
+      }
+      this._hasUnsavedChanges = true;
+      this._showBoxSaveRecovery('原请求当时已保存，但云端版本已变化或无法确认。请先核对原件，当前画板仍保留。', channel === 'box');
+      return;
+    }
+    const body = pending.body;
+    if (channel === 'box') {
+      this._boxOwnedSaveId = terminal.id;
+      this._boxDrawingRevision = terminal.committedDrawingRevision;
+      this._boxSavedPixelBaseline = body.drawing.mappedPixelData;
+      this._protocolBoxReceipt = { id: terminal.id, revision: terminal.committedDrawingRevision,
+        signature: JSON.stringify(body.drawing), ownerKey: this._recoveryStorageKey,
+        name: pending.context.displayName };
+      // Legacy receipt is for display only; V2 overwrite authority is the displayed revision.
+      this._boxSaveReceipt = boxReceipt.confirmed(terminal.id,
+        { name: pending.context.displayName, ...body.drawing }, this._recoveryStorageKey);
+      this.setData({ editingBoxId: terminal.id, showBoxSaveRecovery: false });
+    } else {
+      // A first live response can carry its committed snapshot's edit baseline.
+      // Lookup/replay receipts only confirm historical creation; never adopt a
+      // current token from them. Older services without the token remain safe.
+      this._draftWriteToken = terminal.replayed === false
+        ? saveProtocol.writeToken(terminal.draftWriteToken) : null;
+      this.setData({ editingDraftId: terminal.id, editingBoxId: body.boxId || '',
+        editingName: body.name, source: 'draft', showBoxSaveRecovery: false });
+    }
+    // A successful save confirms the submitted drawing, never edits made while waiting.
+    const clean = !pending.context.backgroundLocalOnly && this._markRecoverySaved(terminal.id, pending.context.signature);
+    if (!clean) { this._hasUnsavedChanges = true; this._checkpointDrawRecovery(); }
+    wx.showToast({ title: pending.context.backgroundLocalOnly ? '图纸已保存，背景仅保留本机'
+      : clean ? (pending.operation === 'DRAFT_TRUSTED_CREATE_V1' ? '修订草稿已保存' : '已保存') : '已保存提交时版本，当前修改尚未保存', icon: 'none' });
+    if (clean && pending.operation === 'DRAFT_TRUSTED_CREATE_V1') return terminal.id;
+  },
+
   _saveDraft(name, saveMode) {
+    if (this._protocolPendingFor('draft')) return this._runProtocolSave('draft');
+    if (this.data.editBlocked || this._flowBoardSaveBusy || !patternOp.current(this) || this._patternVisible === false) return;
+    if (this._draftSaveUncertain) { this._showBoxSaveRecovery('上次草稿保存结果尚未确认，请先查看草稿箱，暂不重复新增。'); return; }
+    this._checkpointDrawRecovery();
     const editingDraftId = this.data.editingDraftId;
     this.setData({ loading: true, loadingText: '保存中...' });
     const { gridSize, brand, backgroundImage, backgroundImageWidth, backgroundImageHeight, backgroundOffsetX, backgroundOffsetY, backgroundScale, locked, editingBoxId } = this.data;
@@ -4160,6 +4942,7 @@ Page({
       index: idx, id: s.id, name: s.name, hex: s.hex, r: s.r, g: s.g, b: s.b, count: s.count
     }));
     const { gridData, mappedPixelData } = this._buildPersistencePixelData(colorStats, colorPalette);
+    const saveSignature = this._recoveryContentSignature();
 
     // 保存背景图层状态
     const backgroundState = backgroundImage ? {
@@ -4172,34 +4955,86 @@ Page({
       locked
     } : null;
 
+    const directHistoryId = this.data.sourceRecordType === 'DIRECT_IMAGE' && !this.data.editingSourceBoxId
+      ? saveProtocol.wireId(this.data.editingHistoryId) : null;
     const payload = {
       name: name || this.data.editingName || '拼豆图纸_' + Date.now(),
-      sourceType: 'DRAW',
+      sourceType: this.data.editingSourceBoxId || directHistoryId ? 'EDIT' : 'DRAW',
+      sourceBoxId: this.data.editingSourceBoxId || null,
       brand: brand || 'MARD',
       colorCount: colorStats.length,
-      gridSize: gridSize,
+      gridSize: Math.max(gridSize, this.data.gridRows || gridSize),
       mappedPixelData: JSON.stringify(mappedPixelData),
       backgroundState: backgroundState ? JSON.stringify(backgroundState) : null
     };
-    if (editingDraftId && saveMode === 'overwrite') {
-      payload.id = Number(editingDraftId);
-      if (editingBoxId) payload.boxId = Number(editingBoxId);
-    } else if (!editingDraftId && editingBoxId && saveMode === 'link-box') {
-      payload.boxId = Number(editingBoxId);
+    const overwriteId = editingDraftId && saveMode === 'overwrite' ? saveProtocol.wireId(editingDraftId) : null;
+    const linkedBoxId = editingBoxId && (overwriteId || !editingDraftId && saveMode === 'link-box') ? saveProtocol.wireId(editingBoxId) : null;
+    const sourceBoxId = this.data.editingSourceBoxId ? saveProtocol.wireId(this.data.editingSourceBoxId) : null;
+    if (editingDraftId && saveMode === 'overwrite' && !overwriteId
+        || editingBoxId && (overwriteId || !editingDraftId && saveMode === 'link-box') && !linkedBoxId
+        || this.data.editingSourceBoxId && !sourceBoxId) {
+      this.setData({ loading: false });
+      this._showBoxSaveRecovery('作品标识不能精确确认，当前修改保留，请重新打开原件。'); return Promise.resolve();
     }
-    request.post('/draft/save', payload).then((savedDraft) => {
+    payload.sourceBoxId = sourceBoxId;
+    if (overwriteId) {
+      payload.id = overwriteId;
+      if (linkedBoxId) payload.boxId = linkedBoxId;
+      if (!saveProtocol.writeToken(this._draftWriteToken)) {
+        this.setData({ loading: false });
+        this._showBoxSaveRecovery('草稿缺少保存基线。当前修改和本机备份保留，请先导出或另存，再重新打开已保存草稿继续编辑。'); return Promise.resolve();
+      }
+      payload.expectedDraftWriteToken = this._draftWriteToken;
+    } else if (!editingDraftId && editingBoxId && saveMode === 'link-box') {
+      payload.boxId = linkedBoxId;
+    }
+    if (!payload.id) {
+      // The cloud protocol has no background fields. Explicit consent is requested
+      // by _runProtocolSave before sending, while the full local canvas stays intact.
+      this.setData({ loading: false });
+      return this._runProtocolSave('draft', {
+        ...payload, sourceHistoryId: directHistoryId,
+        sourceUrl: payload.sourceBoxId || directHistoryId ? '' : this.data.editingSourceUrl || ''
+      });
+    }
+    if (backgroundState) {
+      this.setData({ loading: false });
+      this._showBoxSaveRecovery('该草稿保存入口不支持背景图层，尚未发送。背景与画板保留，请先导出，或另存普通草稿时明确选择仅保存图纸。');
+      return Promise.resolve();
+    }
+    const saveContext = this._captureDrawSaveContext();
+    this._drawSaveOperation = saveContext;
+    const currentSave = () => this._drawSaveOperation === saveContext && this._isDrawSaveContextCurrent(saveContext);
+    this._flowBoardSaveBusy = true;
+    this._draftSaveUncertain = !payload.id;
+    this._draftSaveAttemptId = !payload.id ? Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) : '';
+    if (!this._checkpointDrawRecovery() && !payload.id) {
+      this._draftSaveUncertain = false; this._draftSaveAttemptId = ''; this._flowBoardSaveBusy = false; this._drawSaveOperation = null;
+      this._showBoxSaveRecovery('本机备份未成功，暂不发送新增草稿。请先预览导出，再重试暂存。'); return Promise.resolve();
+    }
+    let operation;
+    try { operation = this._ownedRequest.post('/draft/save', payload); } catch (error) { operation = Promise.reject(error); }
+    return operation.then((savedDraft) => {
+      if (!currentSave()) return;
       const draftData = (savedDraft && savedDraft.draft) ? savedDraft.draft : savedDraft;
-      const savedId = savedDraft && savedDraft.id ? savedDraft.id : (draftData && draftData.id ? draftData.id : editingDraftId);
+      const savedId = saveProtocol.wireId(savedDraft && savedDraft.id ? savedDraft.id : (draftData && draftData.id ? draftData.id : null));
+      const savedToken = saveProtocol.writeToken(savedDraft && savedDraft.draftWriteToken || draftData && draftData.draftWriteToken);
+      if (!savedId || !savedToken) throw new Error('保存回执不完整，结果尚未确认；当前画板和本机备份保留。');
+      if (overwriteId && savedId !== overwriteId) throw new Error('草稿更新回执不匹配，请先查看草稿箱。');
+      if (draftData && draftData.boxId != null && saveProtocol.wireId(draftData.boxId) !== linkedBoxId)
+        throw new Error('草稿关联图纸回执不匹配，当前修改保留。');
+      this._draftWriteToken = savedToken;
+      this._draftSaveUncertain = false;
+      this._draftSaveAttemptId = '';
       this.setData({
         loading: false,
         editingDraftId: savedId || '',
-        editingBoxId: saveMode === 'overwrite' ? (editingBoxId || '') : ((draftData && draftData.boxId) || ''),
+        editingBoxId: linkedBoxId || '',
         editingName: payload.name,
         source: 'draft'
       });
-      this._hasUnsavedChanges = false;
-      this._clearLocalRecoveryDraft();
-      wx.showToast({ title: saveMode === 'overwrite' ? '已覆盖原草稿' : (saveMode === 'link-box' ? '已关联保存' : '已保存'), icon: 'success' });
+      const clean = this._markRecoverySaved(savedId, saveSignature);
+      wx.showToast({ title: !clean ? '已保存提交时版本，当前修改尚未保存' : (saveMode === 'overwrite' ? '已覆盖原草稿' : (saveMode === 'link-box' ? '已关联保存' : '已保存')), icon: 'success' });
       analytics.track('draw_save_result', {
         result: 'success',
         pattern_id: savedId || '',
@@ -4211,14 +5046,41 @@ Page({
         pattern_source: 'draw'
       });
       showCapacityFullIfNeeded(savedDraft, { type: 'draft' });
+      return clean ? savedId : undefined;
     }).catch((err) => {
+      if (!currentSave()) {
+        if (this._drawSaveOperation === saveContext && !this._patternDestroyed
+            && saveContext.owner === this._patternOwner
+            && saveContext.generation === (this._drawDocumentGeneration || 0)
+            && saveContext.identity === this._drawSaveDocumentIdentity()
+            && this._showExpiredDrawSession()) {
+          // A definite 401 did not save; keep the other channel's uncertainty.
+          if (boxSave.definitiveRejection(err)) { this._draftSaveUncertain = false; this._draftSaveAttemptId = ''; }
+          const saved = this._checkpointDrawRecovery(true);
+          this._patternSetData({ drawRecoverySaved: saved });
+        }
+        return;
+      }
+      if (boxSave.definitiveRejection(err)) { this._draftSaveUncertain = false; this._draftSaveAttemptId = ''; }
+      if (this._showExpiredDrawSession()) {
+        const saved = this._checkpointDrawRecovery(true);
+        this._patternSetData({ drawRecoverySaved: saved }); return;
+      }
+      this._checkpointDrawRecovery();
       this.setData({ loading: false });
-      showRequestErrorToast(err, '保存失败');
+      if (this._draftSaveUncertain) this._showBoxSaveRecovery('上次草稿保存结果尚未确认。当前画板保留，请先查看草稿箱，暂不重复新增。');
+      else if (boxSave.full(err)) this._showBoxSaveRecovery(err.message + '。当前画板仍保留，可以预览导出。');
+      else showRequestErrorToast(err, '保存失败');
       analytics.track('draw_save_result', {
         result: 'fail',
         fail_reason: 'server_error',
         pattern_source: 'draw'
       }, { immediate: true });
+    }).finally(() => {
+      if (this._drawSaveOperation === saveContext) {
+        this._drawSaveOperation = null;
+        this._flowBoardSaveBusy = false;
+      }
     });
   },
 
@@ -4246,7 +5108,32 @@ Page({
   },
 
   _shouldKeepLocalRecoveryDraft() {
+    if (this._boxSaveUncertain || this._draftSaveUncertain) return true;
+    if (this._recoverySavedClean && !this._hasUnsavedChanges) return false;
     return this._hasRecoverableCanvasContent() || (this._hasUnsavedChanges && this._hasSourceRecord());
+  },
+
+  _recoveryContentSignature() {
+    const snapshot = this._buildLocalRecoverySnapshot();
+    return snapshot ? JSON.stringify({ state: snapshot.state, materials: snapshot.materials }) : '';
+  },
+
+  _markRecoverySaved(id, signature) {
+    if (!id || !signature) return false;
+    if (signature !== this._recoveryContentSignature()) {
+      // The receipt confirms the earlier snapshot, while newer edits remain
+      // unsaved. Persist its confirmed identity before a process interruption.
+      this._checkpointDrawRecovery(); return false;
+    }
+    if (this._boxSaveUncertain || this._draftSaveUncertain) {
+      this._checkpointDrawRecovery(); return false;
+    }
+    this._recoverySavedClean = true;
+    this._hasUnsavedChanges = false;
+    if (this._localSaveTimer) { clearTimeout(this._localSaveTimer); this._localSaveTimer = null; }
+    this._syncNativeExitGuard();
+    this._clearLocalRecoveryDraft(signature);
+    return true;
   },
 
   _recoveryStateHasContent(state) {
@@ -4282,8 +5169,36 @@ Page({
     if (this._hasRecoverableCanvasContent() || this._hasSourceRecord()) return true;
 
     this._hasUnsavedChanges = false;
+    this._syncNativeExitGuard();
     this._clearLocalRecoveryDraft();
     return false;
+  },
+
+  _syncNativeExitGuard() {
+    this._setNativeExitGuard(!!this._hasUnsavedChanges && !this.data.editBlocked
+      && !this.data.patternAccountInvalid && !this._patternDestroyed);
+  },
+
+  _setNativeExitGuard(enabled, afterChange) {
+    // This platform hint covers supported page-back actions, not swipes or app exit.
+    if (typeof wx.enableAlertBeforeUnload !== 'function' || typeof wx.disableAlertBeforeUnload !== 'function'
+        || !!this._nativeExitGuardEnabled === enabled) {
+      if (afterChange) afterChange();
+      return;
+    }
+    const previous = !!this._nativeExitGuardEnabled;
+    const epoch = this._nativeExitGuardEpoch = (this._nativeExitGuardEpoch || 0) + 1;
+    this._nativeExitGuardEnabled = enabled;
+    let completed = false;
+    const finish = () => { if (!completed) { completed = true; if (afterChange) afterChange(); } };
+    const fail = () => { if (epoch === this._nativeExitGuardEpoch) this._nativeExitGuardEnabled = previous; };
+    try {
+      wx[enabled ? 'enableAlertBeforeUnload' : 'disableAlertBeforeUnload']({
+        ...(enabled ? { message: '当前图纸有未保存修改，返回后可能丢失。' } : {}),
+        fail,
+        complete: finish
+      });
+    } catch (_) { fail(); finish(); }
   },
 
   _buildColorStats() {
@@ -4295,12 +5210,11 @@ Page({
       const r = parseInt(hex.slice(1, 3), 16);
       const g = parseInt(hex.slice(3, 5), 16);
       const b = parseInt(hex.slice(5, 7), 16);
-      const colorItem = this._getColorItemByHex(hex);
-      const code = colorItem && colorItem.code ? colorItem.code : this._getColorCode(hex);
-      stats.push({ id: code, name: code, hex, count, r, g, b });
+      const code = this._getColorCode(hex);
+      stats.push({ id: code, name: code, hex, count, r, g, b, materialMatched: !isUnmatchedColorId(code) });
     });
 
-    return stats.sort((a, b) => b.count - a.count);
+    return stats.sort((a, b) => b.count - a.count || String(a.id).localeCompare(String(b.id)));
   },
 
   _buildPersistencePixelData(colorStats, colorPalette = null) {
@@ -4316,6 +5230,7 @@ Page({
       count: s.count
     }));
     const colorIndexMap = new Map();
+    const names = savedMaterialNames(this._originalColorPalette);
     const mappedByIndex = palette.map((item, index) => {
       const r = Number(item.r ?? 255);
       const g = Number(item.g ?? 255);
@@ -4323,15 +5238,16 @@ Page({
       const hex = '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
       colorIndexMap.set(hex, index);
       const code = item.id || item.name || item.code || hex.replace('#', '');
-      return { id: code, name: item.name || code, r, g, b, hex, isExternal: false };
+      return { id: code, name: names.get(code + '|' + hex) || item.name || code, r, g, b, hex, isExternal: false, materialMatched: !isUnmatchedColorId(code) };
     });
     const createTransparentCell = () => ({ id: 'ERASE', name: 'Transparent', r: 255, g: 255, b: 255, hex: '#FFFFFF', isExternal: true });
 
     const gridSize = this.data.gridSize;
-    const gridData = Array.from({ length: gridSize }, () => Array(gridSize).fill(-1));
-    const mappedPixelData = Array.from({ length: gridSize }, () => Array(gridSize));
+    const gridRows = this.data.gridRows || gridSize;
+    const gridData = Array.from({ length: gridRows }, () => Array(gridSize).fill(-1));
+    const mappedPixelData = Array.from({ length: gridRows }, () => Array(gridSize));
 
-    for (let row = 0; row < gridSize; row++) {
+    for (let row = 0; row < gridRows; row++) {
       for (let col = 0; col < gridSize; col++) {
         const offset = row * gridSize + col;
         const hex = this._pixelStore ? this._pixelStore.getPixelHexByOffset(offset) : null;
@@ -4345,7 +5261,10 @@ Page({
           continue;
         }
         gridData[row][col] = index;
-        mappedPixelData[row][col] = mappedByIndex[index] || createTransparentCell();
+        const cell = mappedByIndex[index];
+        const label = this._pixelStore.labelOverrides?.[offset];
+        mappedPixelData[row][col] = label && label.id === cell.id && label.hex === cell.hex
+          ? { ...cell, name: label.name } : cell;
       }
     }
 
@@ -4353,19 +5272,39 @@ Page({
   },
 
   async onExport() {
+    if (this._drawExportFlight || this._patternVisible === false || !patternOp.current(this)) return;
     if (!this._hasDrawableContent()) {
       wx.showToast({ title: '画板还没有内容', icon: 'none' });
       return;
     }
+    const flight = { owner: this._patternOwner, epoch: this._patternEpoch, signature: this._recoveryContentSignature() };
+    this._drawExportFlight = flight;
+    const aiGenerated = this.data.sourceRecordType === 'AI';
+    let nativeStarted = false;
+    const current = () => this._drawExportFlight === flight && patternOp.current(this)
+      && (nativeStarted || (this._patternVisible !== false && flight.epoch === this._patternEpoch))
+      && flight.owner === this._patternOwner && flight.signature === this._recoveryContentSignature();
     this.setData({ loading: true, loadingText: '生成中...' });
     try {
-      const tempFilePath = await this._exportFullBoardTempFilePath();
+      const tempFilePath = await this._exportFullBoardTempFilePath(aiGenerated);
+      if (!current()) return;
       this.setData({ loading: false });
-      wx.previewImage({ urls: [tempFilePath], current: tempFilePath });
+      if (aiGenerated) {
+        await require('../../utils/save-image').saveImage(tempFilePath, current, () => { nativeStarted = true; }, true);
+        if (current()) wx.showToast({ title: '已保存到相册', icon: 'success' });
+      } else {
+        wx.previewImage({ urls: [tempFilePath], current: tempFilePath });
+      }
     } catch (err) {
-      console.error('预览生成失败:', err);
+      if (!current()) return;
+      diagnostics.error('预览生成失败:', err);
       this.setData({ loading: false });
-      wx.showToast({ title: '预览失败', icon: 'none' });
+      wx.showToast({ title: err && err.code === 'PATTERN_CANVAS_LAYOUT_LIMIT' ? '图纸过大，请减小尺寸后重试' : '预览失败，请重试', icon: 'none' });
+    } finally {
+      if (this._drawExportFlight === flight) {
+        this._drawExportFlight = null;
+        if (patternOp.current(this)) this.setData({ loading: false });
+      }
     }
   },
 
@@ -4379,7 +5318,8 @@ Page({
 
   _getExportBoardLayout() {
     const gridSize = Math.max(1, Number(this.data.gridSize) || 1);
-    const maxCellSize = Math.max(1, Math.floor(EXPORT_MAX_SIDE / (gridSize + 2)));
+    const gridRows = this.data.gridRows || gridSize;
+    const maxCellSize = Math.max(1, Math.floor(EXPORT_MAX_SIDE / (Math.max(gridSize, gridRows) + 2)));
     const cellSize = Math.max(
       EXPORT_MIN_CELL_SIZE,
       Math.min(EXPORT_TARGET_CELL_SIZE, EXPORT_MAX_CELL_SIZE, maxCellSize)
@@ -4389,21 +5329,24 @@ Page({
 
     return {
       gridSize,
+      gridRows,
       cellSize,
       canvasWidth: canvasSize,
-      canvasHeight: canvasSize,
+      canvasHeight: cellSize * gridRows,
       boardInset,
       boardCanvasWidth: canvasSize + boardInset * 2,
-      boardCanvasHeight: canvasSize + boardInset * 2
+      boardCanvasHeight: cellSize * gridRows + boardInset * 2
     };
   },
 
-  _exportFullBoardTempFilePath() {
+  _exportFullBoardTempFilePath(aiGenerated = false) {
     return new Promise((resolve, reject) => {
       wx.createSelectorQuery()
         .select('#tempCanvas2d')
         .node()
         .exec((res) => {
+          let canvas;
+          const release = () => { if (canvas) { canvas.width = 1; canvas.height = 1; } };
           try {
             if (!res || !res[0] || !res[0].node) {
               reject(new Error('预览画布未就绪'));
@@ -4411,32 +5354,22 @@ Page({
             }
 
             this._ensurePixelStoreFromGrid();
-            const canvas = res[0].node;
+            canvas = res[0].node;
             const ctx = canvas.getContext('2d');
             if (!ctx) {
+              release();
               reject(new Error('预览画布上下文不可用'));
               return;
             }
 
-            const exportLayout = this._getExportBoardLayout();
-            const width = exportLayout.boardCanvasWidth;
-            const height = exportLayout.boardCanvasHeight;
+            const palette = this._buildColorStats();
+            const { gridData } = this._buildPersistencePixelData(palette);
+            const options = { maxCanvasSize: EXPORT_MAX_SIDE, appName: '拼豆魔法屋', aiGenerated };
+            const boardSize = Math.min(EXPORT_MAX_SIDE, Math.max(this.data.gridSize, this.data.gridRows || this.data.gridSize) * 42);
+            const layout = drawPatternWithAxes(ctx, gridData, palette, this.data.gridSize, boardSize, options);
+            const width = layout.totalWidth, height = layout.totalHeight;
             resize2dCanvas({ canvas, ctx, width, height, dpr: 1 });
-            ctx.clearRect(0, 0, width, height);
-
-            drawBoard(ctx, {
-              width: exportLayout.canvasWidth,
-              height: exportLayout.canvasHeight,
-              gridSize: exportLayout.gridSize,
-              gridData: this._gridData,
-              showGrid: true,
-              dpr: 1,
-              hasBackground: !!this.data.backgroundImage,
-              viewScale: 1,
-              colorCodeMap: this._getOverlayColorCodeMap(),
-              getCellColor: (row, col) => this._getPixelColor(row, col),
-              boardInset: exportLayout.boardInset
-            });
+            drawPatternWithAxes(ctx, gridData, palette, this.data.gridSize, boardSize, options);
 
             exportCanvasToTempFilePath(canvas, {
               width,
@@ -4446,8 +5379,9 @@ Page({
               fileType: 'png',
               quality: 1,
               timeout: 15000
-            }).then(resolve).catch(reject);
+            }).then(value => { release(); resolve(value); }, err => { release(); reject(err); });
           } catch (err) {
+            release();
             reject(err);
           }
         });
@@ -4470,19 +5404,20 @@ Page({
       count,
       code: this._getColorCode(hex)
     })).sort((a, b) => b.count - a.count);
+    this.setData({ hasUnmatchedColors: usedColors.some(item => isUnmatchedColorId(item.code)) });
 
     // 动态调整颜色栏高度
-    const hasUsedColors = usedColors.length > 0;
-    const compactHeight = hasUsedColors ? 400 : 340;
+    const compactHeight = this._getCompactColorbarHeight(usedColors);
     
     // 只在收起状态时更新高度
     if (!this.data.colorbarExpanded) {
-      this.setData({ 
+      const heightChanged = this.data.colorbarHeight !== compactHeight;
+      this.setData({
         usedColors,
         colorbarHeight: compactHeight
-      });
+      }, () => { if (heightChanged) this._updateCanvasAreaRect(); });
     } else {
-      this.setData({ usedColors });
+      this.setData({ usedColors }, () => this._syncColorbarFeedbackHeight());
     }
   },
 
@@ -4507,27 +5442,29 @@ Page({
     if (!currentStillExists && firstColor) {
       updates.currentColor = firstColor.hex;
       updates.currentCode = firstColor.code;
+    } else if (currentColor) {
+      updates.currentCode = this._getColorCode(currentColor);
     }
     
     this.setData(updates, () => {
-      const hasUsedColors = this.data.usedColors && this.data.usedColors.length > 0;
-      const compactHeight = hasUsedColors ? 400 : 340;
-      const targetHeight = this.data.colorbarExpanded ? 700 : compactHeight;
+      const compactHeight = this._getCompactColorbarHeight();
+      const targetHeight = this.data.colorbarExpanded ? this._getExpandedColorbarHeight() : compactHeight;
       this._refreshVirtualColors(0, targetHeight);
     });
   },
 
   _updateAxisLabels() {
     const gridSize = this.data.gridSize;
+    const gridRows = this.data.gridRows || gridSize;
     const canvasWidth = this.data.canvasWidth || 0;
     const canvasHeight = this.data.canvasHeight || 0;
     const cellWidth = gridSize > 0 ? canvasWidth / gridSize : 0;
-    const cellHeight = gridSize > 0 ? canvasHeight / gridSize : 0;
+    const cellHeight = gridRows > 0 ? canvasHeight / gridRows : 0;
     const coordinateCellSize = cellWidth || cellHeight || 0;
     const boardInset = coordinateCellSize;
     const boardCanvasWidth = canvasWidth + boardInset * 2;
     const boardCanvasHeight = canvasHeight + boardInset * 2;
-    const digitCount = String(gridSize).length;
+    const digitCount = String(Math.max(gridSize, gridRows)).length;
     const coordinateLabelFontSize = Math.max(3, Math.min(
       11,
       coordinateCellSize * 0.48,
@@ -4593,9 +5530,38 @@ Page({
     });
   },
 
-  _getCompactColorbarHeight() {
-    const hasUsedColors = this.data.usedColors && this.data.usedColors.length > 0;
-    return hasUsedColors ? 400 : 340;
+  _getColorbarFeedbackHeightPx() {
+    return this.data.localRecoveryError || this.data.localRecoveryNotice || this.data.hasUnmatchedColors
+      ? this.data.colorbarFeedbackHeightPx : 0;
+  },
+
+  _setLocalRecoveryFeedback(patch) {
+    this.setData(patch, () => this._syncColorbarFeedbackHeight());
+  },
+
+  _syncColorbarFeedbackHeight() {
+    if (!patternOp.current(this) || this._patternVisible === false) return;
+    const height = this.data.colorbarExpanded ? this._getExpandedColorbarHeight() : this._getCompactColorbarHeight();
+    if (height === this.data.colorbarHeight) return;
+    this.setData({ colorbarHeight: height }, () => this._updateCanvasAreaRect());
+  },
+
+  _getExpandedColorbarHeight() {
+    return 700 + Math.ceil(this._getColorbarFeedbackHeightPx() / (Number(this._rpxToPx) || 0.5));
+  },
+
+  _getCompactColorbarHeight(usedColors = this.data.usedColors) {
+    const hasUsedColors = usedColors && usedColors.length > 0;
+    const rpxToPx = Number(this._rpxToPx) || 0.5;
+    // Tile touch targets are fixed px; an rpx-only panel clips them on narrow screens.
+    const minimumContentPx = hasUsedColors ? 210 : 170;
+    const safeBottomPx = Math.max(0, Number(this._colorbarSafeBottomPx) || 0);
+    return Math.max(hasUsedColors ? 400 : 340, Math.ceil(minimumContentPx / rpxToPx)) + Math.ceil(safeBottomPx / rpxToPx) + Math.ceil(this._getColorbarFeedbackHeightPx() / rpxToPx);
+  },
+
+  _isExpandedColorbarHeight(height) {
+    const compactHeight = this._getCompactColorbarHeight();
+    return height > (compactHeight + Math.max(this._getExpandedColorbarHeight(), compactHeight)) / 2;
   },
 
   _openSettingsPanel() {
@@ -4620,7 +5586,13 @@ Page({
 
     this._settingsCloseTimer = setTimeout(() => {
       this._settingsCloseTimer = null;
-      this.setData({ settingsClosing: false });
+      this.setData({ settingsClosing: false }, () => {
+        if (patternOp.current(this) && this._patternVisible !== false && !this.data.drawLoginVisible && !this.data.showSettings) {
+          this._updateCanvasAreaRect();
+          this._updateCanvasRect();
+          this._drawFullGrid({ skipResolutionSync: true });
+        }
+      });
     }, 180);
   },
 
@@ -4630,6 +5602,7 @@ Page({
       colorbarExpanded: false,
       colorbarHeight: compactHeight
     }, () => {
+      this._updateCanvasAreaRect();
       this._refreshVirtualColors(0, compactHeight);
     });
   },
@@ -4657,11 +5630,12 @@ Page({
   onToggleColorbar() {
     const nextExpanded = !this.data.colorbarExpanded;
     const compactHeight = this._getCompactColorbarHeight();
-    const nextHeight = nextExpanded ? 700 : compactHeight;
+    const nextHeight = nextExpanded ? this._getExpandedColorbarHeight() : compactHeight;
     this.setData({
       colorbarExpanded: nextExpanded,
       colorbarHeight: nextHeight
     }, () => {
+      this._updateCanvasAreaRect();
       this._refreshVirtualColors(0, nextHeight);
     });
   },
@@ -4670,7 +5644,7 @@ Page({
   onColorbarTouchStart(e) {
     this._colorbarTouchStartY = e.touches[0].clientY;
     const compactHeight = this._getCompactColorbarHeight();
-    this._colorbarStartHeight = this.data.colorbarExpanded ? 700 : compactHeight;
+    this._colorbarStartHeight = this.data.colorbarExpanded ? this._getExpandedColorbarHeight() : compactHeight;
   },
 
   onColorbarTouchMove(e) {
@@ -4684,7 +5658,7 @@ Page({
     
     // 限制高度范围
     const minHeight = this._getCompactColorbarHeight();
-    const maxHeight = 700;
+    const maxHeight = this._getExpandedColorbarHeight();
     newHeight = Math.max(minHeight, Math.min(maxHeight, newHeight));
 
     if (this._colorBarManager) {
@@ -4697,19 +5671,20 @@ Page({
     // 实时更新高度
     this.setData({ 
       colorbarHeight: newHeight,
-      colorbarExpanded: newHeight > 500 // 超过 500rpx 视为展开状态
+      colorbarExpanded: this._isExpandedColorbarHeight(newHeight)
     });
   },
 
   onColorbarTouchEnd(e) {
     // 松手后，根据当前高度决定最终状态
-    const finalExpanded = this.data.colorbarHeight > 500;
+    const finalExpanded = this._isExpandedColorbarHeight(this.data.colorbarHeight);
     const compactHeight = this._getCompactColorbarHeight();
     this.setData({ 
       colorbarExpanded: finalExpanded,
-      colorbarHeight: finalExpanded ? 700 : compactHeight
+      colorbarHeight: finalExpanded ? this._getExpandedColorbarHeight() : compactHeight
     }, () => {
-      this._refreshVirtualColors(0, finalExpanded ? 700 : compactHeight);
+      this._updateCanvasAreaRect();
+      this._refreshVirtualColors(0, finalExpanded ? this._getExpandedColorbarHeight() : compactHeight);
     });
     
     this._colorbarTouchStartY = null;
@@ -4720,7 +5695,7 @@ Page({
     if (!this._colorBarManager) return;
 
     const scrollTop = e && e.detail ? (e.detail.scrollTop || 0) : 0;
-    const containerHeightRpx = this.data.colorbarExpanded ? 700 : this.data.colorbarHeight;
+    const containerHeightRpx = this.data.colorbarExpanded ? this._getExpandedColorbarHeight() : this.data.colorbarHeight;
     this._refreshVirtualColors(scrollTop, containerHeightRpx);
   },
 
@@ -4735,28 +5710,30 @@ Page({
 
   stopPropagation() {},
 
+  _clearColorDrag() {
+    this._colorDrag = null;
+    if (this.data.isDraggingColor || this.data.showReplaceModal) {
+      this.setData({ isDraggingColor: false, disableColorScroll: false, draggingColor: '',
+        draggingColorCode: '', dragTargetColor: '', showReplaceModal: false });
+    }
+  },
+
+  _isColorDragCurrent(drag) {
+    return !!drag && this._colorDrag === drag && this._patternVisible !== false
+      && !this.data.editBlocked && !this.data.patternAccountInvalid && this._isDrawSaveContextCurrent(drag.context);
+  },
+
   onLongPressColor(e) {
     const color = e.currentTarget.dataset.color;
-    
-    // 震动反馈
+    const touch = e.touches && e.touches[0];
+    if (!color || !touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)
+        || this.data.showReplaceModal || this.data.editBlocked || this.data.patternAccountInvalid
+        || this._patternVisible === false || !patternOp.current(this)) return;
+    this._colorDrag = { context: this._captureDrawSaveContext(), touchId: touch.identifier, color };
     wx.vibrateShort({ type: 'medium' });
-    
-    // 获取色号
-    const colorItem = this._getColorItemByHex(color);
-    const code = colorItem ? colorItem.code : '';
-    
-    // 获取触摸位置
-    const touch = e.touches[0];
-    
-    this.setData({
-      isDraggingColor: true,
-      disableColorScroll: true,
-      draggingColor: color,
-      draggingColorCode: code,
-      dragX: touch.clientX,
-      dragY: touch.clientY,
-      dragTargetColor: ''
-    });
+    const item = this._getColorItemByHex(color);
+    this.setData({ isDraggingColor: true, disableColorScroll: true, draggingColor: color,
+      draggingColorCode: item ? item.code : '', dragX: touch.clientX, dragY: touch.clientY, dragTargetColor: '' });
   },
 
   onSelectColor(e) {
@@ -4772,82 +5749,50 @@ Page({
   },
 
   onColorDragMove(e) {
-    if (!this.data.isDraggingColor) return;
-    
-    const touch = e.touches[0];
-    const x = touch.clientX;
-    const y = touch.clientY;
-    
-    // 更新拖动位置
-    this.setData({
-      dragX: x,
-      dragY: y
-    });
-    
-    // 检测是否悬停在已使用色号上
-    this._getColorAtPosition(x, y, (targetColor) => {
-      if (!this.data.isDraggingColor || this.data.dragX !== x || this.data.dragY !== y) return;
-
-      if (targetColor && targetColor !== this.data.dragTargetColor) {
-        // 轻微震动提示
-        wx.vibrateShort({ type: 'light' });
-        this.setData({ dragTargetColor: targetColor });
-      } else if (!targetColor && this.data.dragTargetColor) {
-        this.setData({ dragTargetColor: '' });
-      }
+    const drag = this._colorDrag;
+    if (!this.data.isDraggingColor || !this._isColorDragCurrent(drag)) return;
+    const touch = (e.touches || []).find(point => point.identifier === drag.touchId);
+    if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) return;
+    const x = touch.clientX, y = touch.clientY;
+    this.setData({ dragX: x, dragY: y });
+    this._getColorAtPosition(x, y, color => {
+      if (!this.data.isDraggingColor || !this._isColorDragCurrent(drag)
+          || this.data.dragX !== x || this.data.dragY !== y || color === this.data.dragTargetColor) return;
+      if (color) wx.vibrateShort({ type: 'light' });
+      this.setData({ dragTargetColor: color });
     });
   },
 
   onColorDragEnd(e) {
     if (!this.data.isDraggingColor) return;
-    
-    const { draggingColor, dragTargetColor, draggingColorCode } = this.data;
-    
-    // 重置拖动状态
-    this.setData({
-      isDraggingColor: false,
-      disableColorScroll: false,
-      draggingColor: '',
-      draggingColorCode: '',
-      dragTargetColor: ''
+    const drag = this._colorDrag;
+    if (!this._isColorDragCurrent(drag) || !e || e.type === 'touchcancel') { this._clearColorDrag(); return; }
+    const changed = e.changedTouches || [];
+    const touch = changed.find(point => point.identifier === drag.touchId);
+    if (!touch && (e.touches || []).some(point => point.identifier === drag.touchId)) return;
+    if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) { this._clearColorDrag(); return; }
+    const code = this.data.draggingColorCode;
+    this.setData({ isDraggingColor: false, disableColorScroll: false, draggingColor: '', draggingColorCode: '', dragTargetColor: '' });
+    // Hover feedback may still describe the preceding move. Hit-test the actual release.
+    this._getColorAtPosition(touch.clientX, touch.clientY, color => {
+      if (!this._isColorDragCurrent(drag)) return;
+      const item = this.data.usedColors.find(c => c.hex === color);
+      if (!item || color === drag.color) { this._colorDrag = null; return; }
+      this.setData({ showReplaceModal: true, replaceSourceColor: color, replaceSourceCode: item.code || color,
+        replaceTargetColor: drag.color, replaceTargetCode: code });
     });
-    
-    // 如果有目标色号，弹出确认框
-    if (dragTargetColor && dragTargetColor !== draggingColor) {
-      const targetItem = this.data.usedColors.find(c => c.hex === dragTargetColor);
-      const targetCode = targetItem ? targetItem.code : dragTargetColor;
-      
-      this.setData({
-        showReplaceModal: true,
-        replaceSourceColor: dragTargetColor,
-        replaceSourceCode: targetCode,
-        replaceTargetColor: draggingColor,
-        replaceTargetCode: draggingColorCode
-      });
-    }
   },
 
   _getColorAtPosition(x, y, callback) {
-    // 获取已使用色号区域的位置
     const query = wx.createSelectorQuery().in(this);
-    query.selectAll('.used-color-item').boundingClientRect();
-    query.exec((res) => {
-      if (!res || !res[0]) {
-        if (typeof callback === 'function') callback('');
-        return;
-      }
-      
-      const items = res[0];
-      for (let i = 0; i < items.length; i++) {
-        const rect = items[i];
-        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-          // 找到对应的颜色
-          const color = this.data.usedColors[i];
-          if (typeof callback === 'function') callback(color ? color.hex : '');
-          return;
-        }
-      }
-      if (typeof callback === 'function') callback('');
+    query.selectAll('.used-color-item').fields({ rect: true, dataset: true });
+    query.select('.used-colors-scroll').boundingClientRect();
+    query.exec(res => {
+      const contains = rect => rect && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+      const items = res && Array.isArray(res[0]) ? res[0] : [];
+      const hit = res && contains(res[1]) && items.find(contains);
+      // Geometry and the swatch color belong to the same rendered node even if the list reorders.
+      callback(hit && hit.dataset && hit.dataset.color || '');
     });
   },
 
@@ -4912,28 +5857,44 @@ Page({
 
   onConfirmReplaceColor() {
     const { replaceSourceColor, replaceTargetColor } = this.data;
-    this.setData({ showReplaceModal: false });
-    if (replaceSourceColor && replaceTargetColor) {
+    const current = this.data.showReplaceModal && this._isColorDragCurrent(this._colorDrag);
+    this._clearColorDrag();
+    if (current && replaceSourceColor && replaceTargetColor) {
       this._replaceColorInCanvas(replaceSourceColor, replaceTargetColor);
     }
   },
 
   onCancelReplaceColor() {
-    this.setData({ showReplaceModal: false });
+    this._clearColorDrag();
   },
 
   onBack() {
+    if (this._exitDialog || this._patternDestroyed || this._patternVisible === false) return;
+    const owner = this._patternOwner;
+    const leaveDraw = () => {
+      this._setNativeExitGuard(false, () => {
+        if (this._patternDestroyed || this._patternVisible === false) return;
+        const openMake = () => require('../../utils/flow-navigation').open('/pages/convert/convert', {
+          fail: () => this._syncNativeExitGuard()
+        });
+        if (getCurrentPages().length > 1) wx.navigateBack({ delta: 1, fail: openMake });
+        else openMake();
+      });
+    };
+    if (this.data.editBlocked || this.data.patternAccountInvalid) { leaveDraw(); return; }
     if (!this._shouldConfirmExit()) {
-      wx.navigateBack({ delta: 1 });
+      leaveDraw();
       return;
     }
+    this._exitDialog = true;
     wx.showModal({
       title: '退出编辑',
       content: '当前图纸有未保存修改，确定退出吗？',
       confirmText: '退出',
       cancelText: '继续编辑',
+      complete: () => { this._exitDialog = false; },
       success: (res) => {
-        if (res.confirm) wx.navigateBack({ delta: 1 });
+        if (res.confirm && (patternOp.current(this) || this.data.drawSessionExpired) && this._patternVisible !== false && owner === this._patternOwner) leaveDraw();
       }
     });
   },
@@ -4976,7 +5937,7 @@ Page({
     });
     
     // 如果尺寸改变，直接应用新尺寸
-    if (size !== this.data.gridSize) {
+    if (size !== this.data.gridSize || size !== (this.data.gridRows || this.data.gridSize)) {
       this._saveState();
       this._applyGridSize(size, true);
     }
@@ -5014,21 +5975,42 @@ Page({
     this.setData({ isPresetSize: false, customSize: String(value) });
     
     // 直接应用自定义尺寸
-    if (value !== this.data.gridSize) {
+    if (value !== this.data.gridSize || value !== (this.data.gridRows || this.data.gridSize)) {
       this._saveState();
       this._applyGridSize(value, true);
     }
   },
 
-  onSelectBrand(e) {
+  async onSelectBrand(e) {
     const brand = e.detail != null ? e.detail : e.currentTarget.dataset.brand;
-    this.setData({ 
-      brand: brand,
-      brandDropdownOpen: false 
-    });
-    
-    // 重新加载该品牌的色卡
-    this.loadPaletteColors(brand);
+    if (!brand || brand === this.data.brand || this._brandSwitchBusy) return;
+    if (this._hasDrawableContent()) {
+      wx.showToast({ title: '已有作品请保持原品牌，新建画布后可切换', icon: 'none' }); return;
+    }
+    const owner = this._patternOwner, epoch = this._beginPaletteLoad();
+    // Fetch into an isolated view of the palette. The live board keeps its
+    // previous brand/codes until the complete replacement is ready.
+    const stage = Object.create(this);
+    stage.data = { ...this.data, brand, selectedKitId: null, selectedKitName: '' };
+    stage._hexCodeMap = {}; stage._originalColorPalette = []; stage._editSourceColorCount = 0;
+    stage._patternOwner = owner; stage._canvasRenderer = null;
+    stage.setData = patch => Object.assign(stage.data, patch);
+    stage._updateColorRows = stage._updateUsedColors = stage._drawFullGrid = () => {};
+    stage._paletteLoadCurrent = value => value === stage._paletteLoadEpoch && this._paletteLoadEpoch === epoch
+      && owner === this._patternOwner && patternOp.current(this);
+    this._brandSwitchBusy = true; this.setData({ brandDropdownOpen: false });
+    try {
+      const loaded = await stage.loadPaletteColors(brand);
+      if (!loaded || !patternOp.current(this) || owner !== this._patternOwner || this._paletteLoadEpoch !== epoch) return;
+      if (this._hasDrawableContent()) {
+        wx.showToast({ title: '已开始绘制，保留原品牌；清空画布后可切换', icon: 'none' }); return;
+      }
+      this._hexCodeMap = stage._hexCodeMap; this._originalColorPalette = [];
+      this._currentBrandId = stage._currentBrandId;
+      const update = { brand };
+      ['selectedKitId','selectedKitName','kitList','colors','colorsWithCode','currentColor','currentCode'].forEach(key => { update[key] = stage.data[key]; });
+      this.setData(update); this._updateColorRows(); this._updateUsedColors(); this._drawFullGrid();
+    } finally { this._brandSwitchBusy = false; }
   },
 
   onDrawBrandSelectOpen() {
@@ -5254,13 +6236,13 @@ Page({
             wx.vibrateShort({ type: 'light' });
             wx.showToast({ title: '已从背景图选取颜色', icon: 'success', duration: 1000 });
           } catch (err) {
-            console.error('读取像素失败:', err);
+            diagnostics.error('读取像素失败:', err);
             this._estimateBackgroundColor();
           }
         };
         
         img.onerror = () => {
-          console.error('图片加载失败');
+          diagnostics.error('图片加载失败');
           this._estimateBackgroundColor();
         };
         
@@ -5323,4 +6305,8 @@ Page({
     if ([r, g, b].some(Number.isNaN)) return null;
     return { r, g, b };
   }
-});
+}, { allowGuestClaim: page => page.data.source === 'blank' && !page.data.storageKey && !page.data.editingDraftId && !page.data.editingBoxId && !page.data.editingHistoryId && !page.data.editingTaskId,
+  onGuestClaim: page => {
+    page._claimedGuestRecovery = recovery.GUEST_KEY;
+    page._recoveryRestoreRequested = false; page._loadScopedRecoveryKey();
+  } }));

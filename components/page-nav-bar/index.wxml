@@ -1,5 +1,5 @@
 <view class="nav-bar" style="padding-top: {{navTop}}px; background: {{bgColor}};">
-  <view wx:if="{{showBack}}" class="nav-back" bindtap="onBack">
+  <view wx:if="{{showBack}}" class="nav-back" bindtap="onBack" role="button" aria-label="返回上一页">
     <image class="nav-back-icon" src="{{backIcon}}" mode="aspectFit"/>
   </view>
   <view wx:else class="nav-placeholder"></view>

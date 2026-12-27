@@ -1,16 +1,18 @@
 <!-- 登录弹窗 -->
 <view wx:if="{{visible}}" class="modal-mask" bindtap="onClose"></view>
 <view wx:if="{{visible}}" class="login-modal login-modal--show">
-  <view class="modal-close" bindtap="onClose">✕</view>
+  <button class="modal-close" bindtap="onClose" aria-label="关闭登录">✕</button>
   <view class="modal-magic-icon">{{isFirstLogin ? '🌟' : '🪄'}}</view>
   <text class="modal-title">{{isFirstLogin ? '微信登录' : '欢迎回来'}}</text>
   <text class="modal-sub">{{isFirstLogin ? '微信快速登录后即可使用，头像昵称可在"我的"页面补充' : '登录后可在"我的"页面补充头像昵称'}}</text>
 
-  <view class="modal-wechat-btn modal-wechat-btn--ghost" bindtap="onWxLogin">
+  <button class="modal-wechat-btn modal-wechat-btn--ghost" bindtap="onWxLogin" disabled="{{submitting}}" aria-label="微信登录并继续">
     <text wx:if="{{!submitting}}">🟢 立即微信登录</text>
     <view wx:else class="btn-loading-row"><view class="modal-spinner"></view><text>处理中...</text></view>
-  </view>
+  </button>
 
-  <view class="modal-skip-btn" bindtap="onClose">暂不登录</view>
-  <text class="modal-policy">登录即代表同意 <text class="policy-link">《用户协议》</text> 和 <text class="policy-link">《隐私政策》</text></text>
+  <text wx:if="{{errorMessage}}" class="modal-error" aria-role="alert">{{errorMessage}}</text>
+  <button class="modal-skip-btn" bindtap="onClose">暂不登录</button>
+  <text class="modal-policy">登录前可阅读图片处理和个人信息说明</text>
+  <button class="policy-link" bindtap="onPrivacy" disabled="{{submitting}}">隐私政策与图片处理说明 ›</button>
 </view>

@@ -4,6 +4,7 @@
  */
 
 const request = require('./request');
+const { withMaterialRgb } = require('./material-color');
 
 /**
  * 从采样数据中生成 RGB 网格
@@ -90,7 +91,9 @@ function calcColorStats(mappedPixelData) {
       const cell = row[x];
       if (!cell || cell.isExternal) continue;
       if (!colorStatsMap[cell.id]) {
-        colorStatsMap[cell.id] = { id: cell.id, name: cell.name, hex: cell.hex, r: cell.r, g: cell.g, b: cell.b, count: 0 };
+        const color = withMaterialRgb(cell);
+        colorStatsMap[cell.id] = { id: cell.id, name: cell.name, hex: cell.hex,
+          r: color.r, g: color.g, b: color.b, count: 0 };
       }
       colorStatsMap[cell.id].count++;
     }

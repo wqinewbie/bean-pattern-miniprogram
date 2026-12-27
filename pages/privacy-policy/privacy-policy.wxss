@@ -94,3 +94,28 @@ page {
   font-weight: 800;
   color: #FF9800;
 }
+
+/* UI polish: readable text and stable surfaces. */
+.privacy-page { padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+.privacy-content { padding: 20px 18px; border: 1px solid #e7dccd; border-radius: 16px; box-shadow: none; }
+.privacy-section { margin-bottom: 28px; }
+.privacy-section-title { font-size: 22px; color: #3f3329; }
+.privacy-update-time { font-size: 12px; line-height: 1.6; font-weight: 400; color: #756557; }
+.privacy-subtitle { font-size: 17px; line-height: 1.5; color: #3f3329; padding-left: 12px; border-color: #9a481e; }
+.privacy-text { font-size: 14px; line-height: 1.85; color: #5c4f44; text-align: left; word-break: break-word; }
+.privacy-footer-text { font-size: 15px; color: #9a481e; }
+.privacy-wechat-guide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 12px auto 0;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: #fff4e4;
+  color: #713517;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: center;
+}
+.privacy-wechat-guide::after { border: 0; }

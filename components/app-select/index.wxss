@@ -11,7 +11,7 @@
 
 .app-select__trigger {
   width: 100%;
-  min-height: 88rpx;
+  min-height: 44px;
   padding: 0 24rpx;
   background: #FFFFFF;
   border: 4rpx solid #F5E6D3;
@@ -33,7 +33,7 @@
   flex: 1;
   min-width: 0;
   color: #5D4037;
-  font-size: 28rpx;
+  font-size: 14px;
   font-weight: 800;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -107,7 +107,7 @@
 
 .app-select__option {
   width: 100%;
-  min-height: 56rpx;
+  min-height: 44px;
   padding: 12rpx 20rpx;
   background: transparent;
   border-radius: 20rpx;
@@ -126,11 +126,13 @@
   flex: 1;
   min-width: 0;
   color: var(--app-select-option-text, #8C6B4B);
-  font-size: 24rpx;
+  font-size: 14px;
   font-weight: 800;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.5;
+  overflow-wrap: break-word;
 }
 
 .app-select__option--active .app-select__option-text,

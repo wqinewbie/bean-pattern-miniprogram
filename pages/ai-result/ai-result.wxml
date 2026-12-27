@@ -1,4 +1,5 @@
-<view class="container">
+<include src="temp-beta.wxml" />
+<view wx:if="{{!tempAiBeta}}" class="container">
   <!-- 状态栏占位 -->
   <view class="status-bar" style="height: {{statusBarHeight}}px;"></view>
 
@@ -9,7 +10,7 @@
     </view>
     <view class="header-center" style="top: {{(menuButtonInfo.top - statusBarHeight)}}px; height: {{menuButtonInfo.height}}px;">
       <text class="header-title">AI 典藏</text>
-      <text class="header-subtitle">{{brand}} · {{gridSize}}×{{gridSize}}</text>
+      <text class="header-subtitle">{{brand}} · {{gridWidth}}×{{gridHeight}} 格</text>
     </view>
   </view>
 
@@ -62,6 +63,10 @@
         </view>
       </view>
 
+      <view wx:if="{{qualityNoticeVisible}}" class="quality-notice">
+        <text class="quality-notice-text">{{qualityNoticeText}}</text>
+      </view>
+
       <!-- VIP 标签 -->
       <view class="vip-ribbon">
         <text class="vip-icon">✨</text>
@@ -69,6 +74,7 @@
         <text wx:if="{{aiStyleTag && aiStyleTag !== 'AI'}}" class="vip-style">{{aiStyleTag}}</text>
         <view class="vip-dot"></view>
       </view>
+      <view wx:if="{{refinedBeta}}" class="refined-beta-tag">精致模式（内测）</view>
 
       <!-- 操作按钮 -->
       <view class="action-stack">
@@ -83,27 +89,7 @@
 
     <!-- 色号清单卡片 -->
     <view class="stats-card">
-      <view class="stats-header">
-        <view class="stats-title-row">
-          <view class="stats-bar"></view>
-          <text class="stats-title">所需色号清单</text>
-        </view>
-        <text class="stats-count">共 {{colorList.length}} 色 / {{totalBeads}} 颗</text>
-      </view>
-
-      <view wx:if="{{colorList.length > 0}}" class="stats-grid">
-        <view wx:for="{{colorList}}" wx:key="id" class="stat-item">
-          <view class="stat-left">
-            <text class="stat-idx">{{index + 1}}.</text>
-            <view class="stat-dot" style="background-color: rgb({{item.r}},{{item.g}},{{item.b}})"></view>
-            <view class="stat-info">
-              <text class="stat-id">{{item.id}}</text>
-            </view>
-          </view>
-          <text class="stat-count">x{{item.count}}</text>
-        </view>
-      </view>
-
+      <bead-kit id="material-kit" wx:if="{{colorList.length}}" colors="{{colorList}}" total="{{totalBeads}}" brand="{{brand}}" start-open="{{true}}" />
       <view wx:else class="image-placeholder">
         <text class="ph-icon">📊</text>
         <text class="ph-text">暂无色彩数据</text>
@@ -141,7 +127,7 @@
         <view class="modal-icon-wrap">
           <text class="modal-icon">✨</text>
         </view>
-        <text class="modal-title">赐名典藏</text>
+        <text class="modal-title">图纸名称</text>
         <text class="modal-desc">为您的AI灵感作品赋予一个独一无二的名字</text>
       </view>
 
@@ -152,7 +138,7 @@
           <text>稍后</text>
         </view>
         <view class="modal-btn modal-btn-confirm" bindtap="onConfirmSave">
-          <text>封存入库</text>
+          <text>保存到我的图纸</text>
         </view>
       </view>
     </view>

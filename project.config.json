@@ -27,6 +27,10 @@
   "simulatorPluginLibVersion": {},
   "packOptions": {
     "ignore": [
+      { "type": "folder", "value": "tests" },
+      { "type": "folder", "value": "temp_beta_evidence" },
+      { "type": "folder", "value": "scripts" },
+      { "type": "folder", "value": "node_modules" },
       {
         "type": "glob",
         "value": "**/*.backup"
@@ -44,5 +48,5 @@
   },
   "appid": "wx2adf2cf925983e1b",
   "editorSetting": {},
-  "libVersion": "3.15.0"
+  "libVersion": "3.17.2"
 }
