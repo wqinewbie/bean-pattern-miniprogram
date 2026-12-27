@@ -387,8 +387,9 @@
           >
             <view
               wx:for="{{colorsWithCode}}"
-              wx:key="hex"
-              class="color-item-compact {{currentColor==item.hex?'active':''}}"
+              wx:key="code"
+              data-code="{{item.code}}"
+              class="color-item-compact {{currentColor==item.hex && currentCode==item.code?'active':''}}"
               bindtap="onSelectColor"
               bindlongpress="onLongPressColor"
               data-color="{{item.hex}}"
@@ -414,8 +415,9 @@
             bindtouchcancel="onColorDragEnd">
             <view
               wx:for="{{virtualColorsWithCode}}"
-              wx:key="hex"
-              class="color-item-expanded {{currentColor==item.hex?'active':''}}"
+              wx:key="code"
+              data-code="{{item.code}}"
+              class="color-item-expanded {{currentColor==item.hex && currentCode==item.code?'active':''}}"
               bindtap="onSelectColor"
               bindlongpress="onLongPressColor"
               data-color="{{item.hex}}"

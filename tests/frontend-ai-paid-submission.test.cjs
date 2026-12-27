@@ -128,3 +128,51 @@ test('review cap blocks fresh paid submissions but keeps a lost submit recoverab
   assert.equal(after.data.submittedTaskReady,true);
   assert.equal(relogin.requests('/ai/generate','POST').length,0);
 });
+
+test('retrying a quote cannot spend a pass until the user explicitly requests generation again', async () => {
+  for (const retry of ['onRetryQuote', 'onPrimaryGenerate']) {
+    const f = fixture(), p = ready(f);
+    p._betaPending = null;
+    Object.assign(p.data, {
+      styleCatalog: { enabled: true }, catalogLoaded: true, quote: null, quoteError: 'synthetic connection loss',
+      creditWallet: { billingMode: 'AI_PASS', availableCredits: 2 }
+    });
+    Object.assign(p.data.selectedStyle, { credits: 1, providerRegion: 'CN', unitName: '次' });
+    let submits = 0;
+    p.onGenerate = () => { submits++; };
+    p.maybePrepareCreditQuote = () => p.setData({ quote: { credits: 1, unitName: '次', quoteId } });
+    const retrying = p[retry]();
+    f.respond('/privilege/check/pattern-box', { current: 0, limit: 10, canAdd: true });
+    await retrying;
+    assert.match(p.data.quoteNotice, /尚未提交/);
+    assert.equal(submits, 0);
+    await p.onRetryQuote();
+    assert.equal(submits, 0);
+    const next = p.onPrimaryGenerate();
+    f.respond('/privilege/check/pattern-box', { current: 0, limit: 10, canAdd: true });
+    await next;
+    assert.equal(submits, 1);
+  }
+});
+
+test('rechecking space after a full box or a failed read never authorizes an upload or a charge', async () => {
+  for (const capacityFull of [false, true]) {
+    const f = fixture(), p = ready(f);
+    p._betaPending = null;
+    Object.assign(p.data, {
+      capacityError: 'retry', capacityFull, privacyConsent: false, quote: null,
+      styleCatalog: { enabled: true }, catalogLoaded: true,
+      creditWallet: { billingMode: 'AI_PASS', availableCredits: 2 }
+    });
+    Object.assign(p.data.selectedStyle, { credits: 1, unitName: '次' });
+    p.maybePrepareCreditQuote = () => assert.fail('the user asked for space only');
+    p.onGenerate = () => assert.fail('unapproved order');
+    const checking = p.onPrimaryGenerate();
+    f.respond('/privilege/check/pattern-box', { current: 9, limit: 10, canAdd: true });
+    await checking;
+    assert.match(p.data.quoteNotice, /空间可用.*尚未提交/);
+    assert.equal(p.data.capacityError, '');
+    assert.equal(p.data.privacyConsent, false);
+    assert.equal(f.state.requests.length, 1);
+  }
+});

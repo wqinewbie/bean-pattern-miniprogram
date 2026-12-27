@@ -74,6 +74,10 @@
       </view>
     </view>
 
+    <view wx:if="{{brandError}}" class="kit-notice">
+      <text>{{brandError}}</text>
+      <text id="legacy-kit-retry" role="button" bindtap="onRetryBrands">重试读取套装</text>
+    </view>
     <!-- 品牌 + 色号 + 风格 -->
     <view class="setting-row-3col">
       <view class="setting-col">
@@ -107,7 +111,7 @@
 
   <!-- 生成按钮 -->
   <view class="generate-bottom-bar">
-    <view class="btn-generate" bindtap="onGenerate">立即生成图纸</view>
+    <view class="btn-generate" bindtap="onGenerate">{{brandLoading ? '正在读取色卡…' : '立即生成图纸'}}</view>
   </view>
 
   <!-- 离屏 Canvas -->

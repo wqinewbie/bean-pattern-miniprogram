@@ -47,7 +47,7 @@ const EXPORT_MAX_SIDE = 4096;
 const EXPORT_TARGET_CELL_SIZE = 72;
 const EXPORT_MIN_CELL_SIZE = 18;
 const EXPORT_MAX_CELL_SIZE = 96;
-const normalizeBeadCode = value => String(value || '').trim().toUpperCase().replace(/^([A-Z]+)0+(\d+)$/, '$1$2');
+const materialKits = require('../../utils/material-kits');
 
 Page(patternOp.withOwner({
   data: {
@@ -1331,60 +1331,40 @@ Page(patternOp.withOwner({
     return epoch === this._paletteLoadEpoch && patternOp.current(this);
   },
 
+  async _fetchBrandKits(brandName, epoch) {
+    const brands = await this._ownedRequest.get('/bead/brand-list');
+    if (!this._paletteLoadCurrent(epoch)) return;
+    const brand = brands.find(b => b.name.toLowerCase() === brandName.toLowerCase());
+    if (!brand) throw new Error('brand not found');
+    const rows = await this._ownedRequest.get(`/bead/brands/${brand.id}/kits`);
+    if (!this._paletteLoadCurrent(epoch)) return;
+    const ai = !!this.data.editingTaskId || this.data.sourceRecordType === 'AI';
+    const kits = materialKits.options(brandName, rows, ai);
+    if (!kits.length) throw new Error('empty kits');
+    return kits;
+  },
+
   loadPaletteColors(brandName, preferredKitId = null) {
     const epoch = this._beginPaletteLoad();
-    // 先获取品牌ID
-    return this._ownedRequest.get('/bead/brand-list').then((brandList) => {
+    return this._fetchBrandKits(brandName, epoch).then(kits => {
       if (!this._paletteLoadCurrent(epoch)) return;
-      if (!brandList || !brandList.length) throw new Error('empty brand list');
-
-      // 查找匹配的品牌
-      const brand = brandList.find(b => b.name.toLowerCase() === brandName.toLowerCase());
-      if (!brand) throw new Error('brand not found');
-
-      // 保存品牌ID
-      this._currentBrandId = brand.id;
-
-      // 根据品牌ID获取套餐列表
-      return this._ownedRequest.get(`/bead/brands/${brand.id}/kits`);
-    }).then((kits) => {
-      if (!this._paletteLoadCurrent(epoch)) return;
-      if (!kits || !kits.length) throw new Error('empty kits');
-
-      const preferredKit = kits.find(k => String(k.id) === String(preferredKitId));
-      if (preferredKit) {
-        this.setData({ kitList: kits, selectedKitId: preferredKit.id, selectedKitName: preferredKit.name });
-        return this.loadKitColors(preferredKit.id, epoch);
+      if (this._drawingMaterials().length) {
+        // A stored kit id is only a preference. Check the code and the exact RGB again.
+        return Promise.all(kits.map(kit => this._fetchMaterialRows(kit)
+          .then(rows => ({ kit, rows })).catch(() => null))).then(available => {
+          if (!this._paletteLoadCurrent(epoch)) return;
+          const best = materialKits.match(available, this._drawingMaterials(), preferredKitId);
+          if (!best) {
+            this.setData({ kitList: kits, selectedKitId: null, selectedKitName: '原图色号' });
+            wx.showToast({ title: '暂未匹配完整色卡，已保留原图色号', icon: 'none' });
+            return;
+          }
+          this._installMaterialRows(kits, best.kit, best.rows);
+        });
       }
-
-      // 从源数据中提取颜色ID，用于精准匹配套餐
-      const sourceColorIds = this._getSourceColorIds();
-      if (sourceColorIds.length > 0) {
-        return this._matchKitByColorIds(kits, sourceColorIds, epoch);
-      }
-
-      // 无源颜色ID时（新建画布），用 colorCount 匹配
-      let selectedKit = kits[0];
-      const targetColorCount = this._editSourceColorCount;
-      if (targetColorCount > 0) {
-        const exactMatch = kits.find(k => (k.colorCount || 0) === targetColorCount);
-        if (exactMatch) {
-          selectedKit = exactMatch;
-        } else {
-          const sorted = [...kits].sort((a, b) => (a.colorCount || 0) - (b.colorCount || 0));
-          const larger = sorted.find(k => (k.colorCount || 0) >= targetColorCount);
-          if (larger) selectedKit = larger;
-          else selectedKit = sorted[sorted.length - 1];
-        }
-      }
-
-      this.setData({
-        kitList: kits,
-        selectedKitId: selectedKit.id,
-        selectedKitName: selectedKit.name
-      });
-
-      return this.loadKitColors(selectedKit.id, epoch);
+      const selected = kits.find(k => String(k.id) === String(preferredKitId))
+        || kits.find(k => Number(k.colorCount) === this._editSourceColorCount) || kits[0];
+      return this._switchMaterialKit(kits, selected, epoch);
     }).then(() => this._paletteLoadCurrent(epoch)).catch((err) => {
       if (!this._paletteLoadCurrent(epoch)) return;
       diagnostics.error('加载套餐列表失败:', err);
@@ -1395,136 +1375,84 @@ Page(patternOp.withOwner({
     });
   },
 
-  /**
-   * 从源色板中提取颜色ID列表
-   */
-  _getSourceColorIds() {
-    const palette = this._originalColorPalette;
-    if (!palette || !palette.length) return [];
-    return palette
-      .filter(c => c && (c.id || c.name))
-      .map(c => c.id || c.name);
+  _drawingMaterials() {
+    if (!this._pixelStore) return [];
+    const codes = this._getOverlayColorCodeMap();
+    return Array.from(this._pixelStore.getColorUsageMap().keys(), hex => ({
+      hex: hex.toUpperCase(), code: codes[hex.toUpperCase()] || ''
+    }));
   },
 
-  /**
-   * 通过颜色ID匹配最合适的套餐
-   * 加载所有候选套餐的颜色，计算与源颜色ID的重叠数，选最佳匹配
-   */
-  _matchKitByColorIds(kits, sourceColorIds, epoch = this._beginPaletteLoad()) {
-    const sourceSet = new Set(sourceColorIds.map(normalizeBeadCode).filter(Boolean));
-
-    // 并行加载所有候选套餐的颜色
-    return Promise.all(kits.map(kit =>
-      this._ownedRequest.get(`/bead/kits/${kit.id}/colors`).then(colors => {
-        const kitColorIds = new Set(
-          (colors || []).map(c => normalizeBeadCode(c.code || c.name)).filter(Boolean)
-        );
-        const matchCount = [...sourceSet].filter(id => kitColorIds.has(id)).length;
-        return { kit, matchCount, totalMatched: kitColorIds.size };
-      }).catch(() => ({ kit, matchCount: 0, totalMatched: 0 }))
-    )).then(results => {
-      if (!this._paletteLoadCurrent(epoch)) return;
-      // Used-colour count is not a kit identity. Cover the source codes first;
-      // among equal matches prefer the smallest kit, independently of API order.
-      results.sort((a, b) => b.matchCount - a.matchCount
-        || (a.kit.colorCount || a.totalMatched) - (b.kit.colorCount || b.totalMatched)
-        || String(a.kit.id).localeCompare(String(b.kit.id)));
-      const best = results[0];
-      const selectedKit = best && best.matchCount > 0 ? best.kit : kits[0];
-
-      diagnostics.log('[kit匹配] 最佳套餐:', selectedKit.name,
-        '匹配颜色数:', best ? best.matchCount : 0,
-        '/', sourceColorIds.length);
-
-      this.setData({
-        kitList: kits,
-        selectedKitId: selectedKit.id,
-        selectedKitName: selectedKit.name
-      });
-
-      return this.loadKitColors(selectedKit.id, epoch);
+  _fetchMaterialRows(kit) {
+    return this._ownedRequest.get(`/bead/kits/${kit.id}/colors`).then(rows => {
+      if (!materialKits.verified(kit, rows)) throw new Error('incomplete or invalid kit');
+      return rows;
     });
   },
 
-  loadKitColors(kitId, epoch = this._beginPaletteLoad()) {
-    return this._ownedRequest.get(`/bead/kits/${kitId}/colors`).then((colorList) => {
+  _switchMaterialKit(kits, selected, epoch) {
+    return this._fetchMaterialRows(selected).then(rows => {
       if (!this._paletteLoadCurrent(epoch)) return;
-      if (!colorList || !colorList.length) throw new Error('empty colors');
-      
-      // 保存完整的颜色数据（包含色号）
-      const colorsWithCode = colorList.map(c => ({
-        hex: c.hex,
-        code: c.code || c.name || '',
-        sortKey: c.code || c.name || ''
-      }));
-      
-      // 按色号排序（A01, A02, ..., A10, A11, ...）
-      colorsWithCode.sort((a, b) => {
-        // 提取字母和数字部分
-        const matchA = a.sortKey.match(/^([A-Z]+)(\d+)$/);
-        const matchB = b.sortKey.match(/^([A-Z]+)(\d+)$/);
-        
-        if (matchA && matchB) {
-          // 先按字母排序
-          if (matchA[1] !== matchB[1]) {
-            return matchA[1].localeCompare(matchB[1]);
-          }
-          // 再按数字排序
-          return parseInt(matchA[2]) - parseInt(matchB[2]);
-        }
-        
-        // 如果格式不匹配，按字符串排序
-        return a.sortKey.localeCompare(b.sortKey);
-      });
-      
-      const firstColor = colorsWithCode.find(c => c.hex.toUpperCase() === String(this.data.currentColor).toUpperCase()) || colorsWithCode[0] || null;
-      this.setData({
-        colors: colorsWithCode.map(c => c.hex),
-        colorsWithCode,
-        currentColor: firstColor ? firstColor.hex : this.data.currentColor,
-        currentCode: firstColor ? firstColor.code : this.data.currentCode
-      });
-
-      // 将套餐色号补充到 hexCodeMap 中
-      if (!this._hexCodeMap) this._hexCodeMap = {};
-      colorsWithCode.forEach(c => {
-        if (c.hex && c.code && !this._hexCodeMap[c.hex.toUpperCase()]) {
-          this._hexCodeMap[c.hex.toUpperCase()] = c.code;
-        }
-      });
-
-      this._updateColorRows();
-      this.setData({ currentCode: this._getColorCode(this.data.currentColor) });
-      this._updateUsedColors();
-      if (this._canvasRenderer) this._canvasRenderer.invalidateCodeLayer();
-      this._drawFullGrid();
-    }).catch((err) => {
-      if (!this._paletteLoadCurrent(epoch)) return;
-      diagnostics.error('加载套餐色号失败:', err);
-      throw err;
+      const previous = kits.find(k => k.id === this.data.selectedKitId);
+      if (!materialKits.canSwitch(previous, selected, rows, this._drawingMaterials())) {
+        wx.showToast({ title: '这套色卡与已有色号或色值不符，已保留原色卡', icon: 'none' });
+        return;
+      }
+      this._installMaterialRows(kits, selected, rows);
     });
+  },
+
+  _installMaterialRows(kits, selected, rows, brand = this.data.brand) {
+    const colorsWithCode = rows.map(c => ({
+      hex: c.hex.toUpperCase(), code: c.code, sortKey: c.code
+    }));
+
+    // 按色号排序（A01, A02, ..., A10, A11, ...）
+    colorsWithCode.sort((a, b) => {
+      // 提取字母和数字部分
+      const matchA = a.sortKey.match(/^([A-Z]+)(\d+)$/);
+      const matchB = b.sortKey.match(/^([A-Z]+)(\d+)$/);
+
+      if (matchA && matchB) {
+        // 先按字母排序
+        if (matchA[1] !== matchB[1]) {
+          return matchA[1].localeCompare(matchB[1]);
+        }
+        // 再按数字排序
+        return parseInt(matchA[2]) - parseInt(matchB[2]);
+      }
+
+      // 如果格式不匹配，按字符串排序
+      return a.sortKey.localeCompare(b.sortKey);
+    });
+
+    // Keep numbers used by the document (including undo history), never
+    // an unpainted swatch from a previous kit.
+    const mapping = { ...(this._pinnedMaterialCodes || {}) };
+    for (const c of colorsWithCode) if (!mapping[c.hex]) mapping[c.hex] = c.code;
+    const first = colorsWithCode.find(c => c.hex === this.data.currentColor) || colorsWithCode[0];
+    this._hexCodeMap = mapping;
+    this.setData({
+      brand, brandIndex: Math.max(0, (this.data.brandList || []).indexOf(brand)),
+      kitList: kits, selectedKitId: selected.id, selectedKitName: selected.name,
+      paletteDropdownOpen: false, virtualColorsWithCode: [], virtualColorsOffsetTop: 0,
+      colors: colorsWithCode.map(c => c.hex), colorsWithCode,
+      currentColor: first.hex, currentCode: mapping[first.hex]
+    });
+    this._updateColorRows();
+    this._updateUsedColors();
+    if (this._canvasRenderer) this._canvasRenderer.invalidateCodeLayer();
+    this._drawFullGrid();
   },
 
   onSelectKit(e) {
     const kitId = e.detail != null ? e.detail : e.currentTarget.dataset.kitId;
-    const selectedKit = (this.data.kitList || []).find(item => item.id === kitId);
-    const kitName = selectedKit ? selectedKit.name : e.currentTarget.dataset.kitName;
-    const previous = { selectedKitId: this.data.selectedKitId, selectedKitName: this.data.selectedKitName };
-    
-    this.setData({ 
-      selectedKitId: kitId,
-      selectedKitName: kitName,
-      paletteDropdownOpen: false,
-      virtualColorsWithCode: [],
-      virtualColorsOffsetTop: 0
-    });
-    
-    // 重新加载该套餐的色号
-    const pending = this.loadKitColors(kitId);
-    const epoch = this._paletteLoadEpoch;
-    return pending.catch(() => {
+    const kits = this.data.kitList || [];
+    const selected = kits.find(item => String(item.id) === String(kitId));
+    if (!selected) return;
+    const epoch = this._beginPaletteLoad();
+    return this._switchMaterialKit(kits, selected, epoch).catch(() => {
       if (!this._paletteLoadCurrent(epoch)) return;
-      this.setData(previous);
       wx.showToast({ title: '色卡加载失败，请重新选择', icon: 'none' });
     });
   },
@@ -1824,6 +1752,7 @@ Page(patternOp.withOwner({
           if (materials && materials.version === 1) {
             this._beginPaletteLoad(); // Discard palette requests started before recovery.
             this._hexCodeMap = { ...(materials.hexCodeMap || {}) };
+            this._pinnedMaterialCodes = {};
             this._originalColorPalette = Array.isArray(materials.originalColorPalette) ? materials.originalColorPalette : [];
             const colorsWithCode = Array.isArray(materials.colorsWithCode) ? materials.colorsWithCode : [];
             this.setData({
@@ -1995,7 +1924,7 @@ Page(patternOp.withOwner({
           const hex = color.hex ? String(color.hex).toUpperCase()
             : '#' + [color.r, color.g, color.b].map(v => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase();
           const code = color.id || color.name || '';
-          if (Object.prototype.hasOwnProperty.call(hexCodeMap, hex) && normalizeBeadCode(hexCodeMap[hex]) !== normalizeBeadCode(code)) {
+          if (Object.prototype.hasOwnProperty.call(hexCodeMap, hex) && hexCodeMap[hex] !== code) {
             this._failDrawLoad('颜色相同但材料色号不同，当前编辑器无法保留，请返回原图纸。原内容未更改。');
             return false;
           }
@@ -2047,6 +1976,7 @@ Page(patternOp.withOwner({
       this._cellSize = cellSize;
       
       this._hexCodeMap = hexCodeMap;
+      this._pinnedMaterialCodes = { ...hexCodeMap };
       this._editSourceColorCount = colorCount || 0;
       this._editSourceUsedColors = colors;
 
@@ -2080,8 +2010,8 @@ Page(patternOp.withOwner({
         editingTaskId: taskId || '',
         editingSourceUrl: sourceUrl || '',
         editingName: name || '',
-        colorPalette, 
-        colors, 
+        colorPalette,
+        colors, colorsWithCode: [], kitList: [],
         currentColor: initialColor,
         currentCode: this._getColorCode(initialColor),
         ...(bgState ? {
@@ -5466,6 +5396,8 @@ Page(patternOp.withOwner({
       count,
       code: this._getColorCode(hex)
     })).sort((a, b) => b.count - a.count);
+    if (!this._pinnedMaterialCodes) this._pinnedMaterialCodes = {};
+    for (const item of usedColors) this._pinnedMaterialCodes[item.hex] = item.code;
     this.setData({ hasUnmatchedColors: usedColors.some(item => isUnmatchedColorId(item.code)),
       canRemoveRim: !!(this._pixelStore && this._pixelStore.rimColors()) });
 
@@ -5488,10 +5420,11 @@ Page(patternOp.withOwner({
     const colors = this.data.colors || DEFAULT_COLORS;
     const mid = Math.ceil(colors.length / 2);
     
-    // 为每个颜色添加色码
-    const colorsWithCode = colors.map(color => ({
+    // Keep separate Q4/R11 swatches even when their RGB is identical.
+    const prior = this.data.colorsWithCode || [];
+    const colorsWithCode = colors.map((color, i) => ({
       hex: color,
-      code: this._getColorCode(color)
+      code: prior[i] && prior[i].hex === color ? prior[i].code : this._getColorCode(color)
     }));
     const currentColor = this.data.currentColor;
     const currentStillExists = currentColor && colors.some(color => String(color).toUpperCase() === String(currentColor).toUpperCase());
@@ -5787,11 +5720,25 @@ Page(patternOp.withOwner({
       && !this.data.editBlocked && !this.data.patternAccountInvalid && this._isDrawSaveContextCurrent(drag.context);
   },
 
+  _selectMaterialNumber(dataset) {
+    const { color, code } = dataset;
+    if (!code || this._getColorCode(color) === code) return true;
+    if (!(this.data.colorsWithCode || []).some(row => row.hex === color && row.code === code)) return false;
+    const pinned = (this._pinnedMaterialCodes || {})[color];
+    if (pinned && pinned !== code) {
+      wx.showToast({ title: '同色已使用 ' + pinned + '，当前图纸需保持该色号', icon: 'none' });
+      return false;
+    }
+    this._hexCodeMap = { ...(this._hexCodeMap || {}), [color]: code };
+    return true;
+  },
+
   onLongPressColor(e) {
     const color = e.currentTarget.dataset.color;
     const touch = e.touches && e.touches[0];
     if (!color || !touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)
         || this.data.showReplaceModal || this.data.showColorReplaceModal || this._rimDialog || !this._canEditPalette()) return;
+    if (!this._selectMaterialNumber(e.currentTarget.dataset)) return;
     this._colorDrag = { context: this._captureDrawSaveContext(), touchId: touch.identifier, color };
     wx.vibrateShort({ type: 'medium' });
     const item = this._getColorItemByHex(color);
@@ -5801,6 +5748,7 @@ Page(patternOp.withOwner({
 
   onSelectColor(e) {
     const color = e.currentTarget.dataset.color;
+    if (!this._selectMaterialNumber(e.currentTarget.dataset)) return;
     
     const colorItem = this._getColorItemByHex(color);
     const code = colorItem ? colorItem.code : '';
@@ -6061,35 +6009,35 @@ Page(patternOp.withOwner({
     }
   },
 
+  _canChangeMaterialBrand() {
+    return !this._hasDrawableContent() && !this._hasSourceRecord()
+      && !(Object.keys(this._pinnedMaterialCodes || {}).length && (this.data.canUndo || this.data.canRedo));
+  },
+
   async onSelectBrand(e) {
     const brand = e.detail != null ? e.detail : e.currentTarget.dataset.brand;
-    if (!brand || brand === this.data.brand || this._brandSwitchBusy) return;
-    if (this._hasDrawableContent()) {
+    if (!brand || brand === this.data.brand || this._brandSwitchBusy || !this.data.brandList.includes(brand)) return;
+    if (!this._canChangeMaterialBrand()) {
       wx.showToast({ title: '已有作品请保持原品牌，新建画布后可切换', icon: 'none' }); return;
     }
-    const owner = this._patternOwner, epoch = this._beginPaletteLoad();
-    // Fetch into an isolated view of the palette. The live board keeps its
-    // previous brand/codes until the complete replacement is ready.
-    const stage = Object.create(this);
-    stage.data = { ...this.data, brand, selectedKitId: null, selectedKitName: '' };
-    stage._hexCodeMap = {}; stage._originalColorPalette = []; stage._editSourceColorCount = 0;
-    stage._patternOwner = owner; stage._canvasRenderer = null;
-    stage.setData = patch => Object.assign(stage.data, patch);
-    stage._updateColorRows = stage._updateUsedColors = stage._drawFullGrid = () => {};
-    stage._paletteLoadCurrent = value => value === stage._paletteLoadEpoch && this._paletteLoadEpoch === epoch
-      && owner === this._patternOwner && patternOp.current(this);
-    this._brandSwitchBusy = true; this.setData({ brandDropdownOpen: false });
+    // WeChat binds page methods to the live page. Fetch data only, then
+    // publish brand, kit and colors together after the last ownership check.
+    const epoch = this._beginPaletteLoad();
+    this._brandSwitchBusy = true;
     try {
-      const loaded = await stage.loadPaletteColors(brand);
-      if (!loaded || !patternOp.current(this) || owner !== this._patternOwner || this._paletteLoadEpoch !== epoch) return;
-      if (this._hasDrawableContent()) {
-        wx.showToast({ title: '已开始绘制，保留原品牌；清空画布后可切换', icon: 'none' }); return;
+      const kits = await this._fetchBrandKits(brand, epoch);
+      if (!kits || !this._paletteLoadCurrent(epoch)) return;
+      const rows = await this._fetchMaterialRows(kits[0]);
+      if (!this._paletteLoadCurrent(epoch)) return;
+      if (!this._canChangeMaterialBrand()) {
+        wx.showToast({ title: '已开始绘制，保留原品牌', icon: 'none' }); return;
       }
-      this._hexCodeMap = stage._hexCodeMap; this._originalColorPalette = [];
-      this._currentBrandId = stage._currentBrandId;
-      const update = { brand };
-      ['selectedKitId','selectedKitName','kitList','colors','colorsWithCode','currentColor','currentCode'].forEach(key => { update[key] = stage.data[key]; });
-      this.setData(update); this._updateColorRows(); this._updateUsedColors(); this._drawFullGrid();
+      this._pinnedMaterialCodes = {};
+      this._originalColorPalette = [];
+      this._editSourceColorCount = 0;
+      this._installMaterialRows(kits, kits[0], rows, brand);
+    } catch (_) {
+      if (this._paletteLoadCurrent(epoch)) wx.showToast({ title: '色卡未加载完成，已保留原品牌', icon: 'none' });
     } finally { this._brandSwitchBusy = false; }
   },
 

@@ -21,7 +21,7 @@ function launched(marker) {
 function orderView(order, key) {
   const attempt = storage.get(attemptKey(key, order.orderNo), false);
   const canResume = !launched(attempt) && order.checkoutRetryable === true && REQUEST_KEY.test(attempt?.id || '');
-  const canOpen = order.status === 'PENDING' && order.deliverStatus !== 'MANUAL_REVIEW'
+  const canOpen = order.status === 'PENDING' && order.deliverStatus !== 'MANUAL_REVIEW' && order.refundReview !== true
     && !launched(attempt) && (order.canPay === true && !order.checkoutIssued || canResume);
   let label = canResume ? '可以继续原订单支付' :
     (launched(attempt) || order.checkoutIssued ? '等待微信确认' : (order.canPay ? '待支付' : '支付暂不可用，请刷新结果'));
@@ -99,12 +99,12 @@ module.exports = {
       if (store.acknowledgedRequest && storage.get(key, {}).clientRequestId === saved?.clientRequestId) storage.remove(key);
       const combined = [...new Map([...existing, ...store.orders.map(order => orderView(order, key))].map(order => [order.orderNo, order])).values()];
       this.setData({ aiPassPack: store.pack ? { ...store.pack, price: price(store.pack.amountCents) } : null,
-        aiPassOrders: combined, aiPassHasMore: store.hasMore, aiPassLoading: false,
+        aiPassOrders: combined, aiPassHasMore: store.hasMore, aiPassLoading: false, aiPassReadError: '',
         aiPassCreationBlocked: store.creationBlocked === true || combined.some(order =>
           ['PENDING', 'RECONCILING'].includes(order.status) || order.status === 'PAID' && order.deliverStatus !== 'SUCCESS') });
     } catch (_) {
       if (run === this._aiPassLoad && this._creditVisible && identity.matches(snapshot)) {
-        this.setData({ aiPassLoading: false, aiPassCreationBlocked: true, aiPassMessage: '暂时无法读取 AI 次数订单，请刷新。' });
+        this.setData({ aiPassLoading: false, aiPassCreationBlocked: true, aiPassReadError: '暂时无法读取 AI 次数订单，请刷新。' });
       }
     }
   },
@@ -169,6 +169,7 @@ module.exports = {
   },
 
   onAiPassPay(event) {
+    if (this.data.aiPassReadError || this.data.aiPassLoading) return;
     const no = event.currentTarget.dataset.order;
     return this.runAiPass(async (api, key, isActive) => {
       const order = this.data.aiPassOrders.find(item => item.orderNo === no && item.canOpen);

@@ -1,3 +1,5 @@
+const position = require('./position');
+
 Component({
   externalClasses: ['custom-class'],
 
@@ -9,6 +11,7 @@ Component({
     activeColor: { type: String, value: '#9A5A21' },
     maxHeight: { type: Number, value: 400 },
     placement: { type: String, value: 'auto' },
+    footerHeight: { type: Number, value: 0 },
     panelBackground: { type: String, value: '#FFF9ED' },
     panelBorderColor: { type: String, value: '#FFEBB5' },
     activeBackground: { type: String, value: '#FFF4DC' },
@@ -81,49 +84,22 @@ Component({
     },
 
     updatePanelPosition(done) {
-      const fallback = () => {
-        this.setData({
-          panelStyle: `left:24rpx;right:24rpx;top:160rpx;${this.getThemeStyle()};--app-select-max-height:${this.data.maxHeight}rpx;`
-        }, done);
+      const place = rect => {
+        let info = {}, menu;
+        try { info = wx.getWindowInfo?.() || {}; } catch (_) {}
+        try { menu = wx.getMenuButtonBoundingClientRect?.(); } catch (_) {}
+        const box = position(rect, info, menu, this.data);
+        const panelStyle = [
+          `left:${box.left}px`, `top:${box.top}px`, `width:${box.width}px`,
+          this.getThemeStyle(), `--app-select-max-height:${box.maxHeight}px`
+        ].join(';') + ';';
+        this.setData({ panelStyle }, done);
       };
-
       try {
         const query = this.createSelectorQuery();
         query.select('.app-select__trigger').boundingClientRect();
-        query.exec((res) => {
-          const rect = res && res[0];
-          if (!rect) {
-            fallback();
-            return;
-          }
-
-          const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : {};
-          const viewportHeight = windowInfo.windowHeight || 667;
-          const gap = 12;
-          const pagePadding = 12;
-          const panelChromePx = 24;
-          const desiredMaxHeightPx = Math.max(120, this.data.maxHeight / 2);
-          const belowSpace = viewportHeight - rect.bottom - pagePadding;
-          const aboveSpace = rect.top - pagePadding;
-          const placement = this.data.placement;
-          const shouldOpenUp = placement === 'top' || (placement !== 'bottom' && belowSpace < 140 && aboveSpace > belowSpace);
-          const availableSpace = Math.max(80, shouldOpenUp ? aboveSpace : belowSpace);
-          const maxHeightPx = Math.max(80, Math.min(desiredMaxHeightPx, availableSpace - gap - panelChromePx));
-          const top = shouldOpenUp
-            ? Math.max(pagePadding, rect.top - maxHeightPx - gap - panelChromePx)
-            : Math.min(rect.bottom + gap, viewportHeight - pagePadding);
-          const panelStyle = [
-            `left:${rect.left}px`,
-            `top:${top}px`,
-            `width:${rect.width}px`,
-            this.getThemeStyle(),
-            `--app-select-max-height:${maxHeightPx}px`
-          ].join(';') + ';';
-          this.setData({ panelStyle }, done);
-        });
-      } catch (e) {
-        fallback();
-      }
+        query.exec(result => place(result && result[0]));
+      } catch (_) { place(null); }
     },
 
     close() {

@@ -110,7 +110,7 @@ module.exports = {
   onOpenPatterns() { navigation.open('/pages/my-patterns/my-patterns'); },
   onDirectSetting(e) {
     const allowed = ['onSizeDropdownChange', 'onBrandDropdownChange', 'onColorCountDropdownChange',
-      'onCustomSizeInput', 'onCustomSizeBlur', 'onEditCustom', 'onMirrorToggle'];
+      'onCustomSizeInput', 'onCustomSizeBlur', 'onEditCustom', 'onMirrorToggle', 'onSamplingToggle', 'onRetryBrands'];
     const method = e.currentTarget.dataset.method;
     if (this._direct && !this._direct.data.loading && allowed.includes(method)) return this._direct[method](e);
   },

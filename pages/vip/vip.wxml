@@ -16,15 +16,16 @@
         <text wx:if="{{walletError}}" class="credit-error">{{walletError}}</text>
         <text wx:if="{{creditWallet}}" class="credit-detail">当前积分余额包含赠送积分。</text>
       </view>
-      <view wx:if="{{creditWallet.billingMode==='AI_PASS' || aiPassPack || aiPassOrders.length || aiPassMessage}}" class="credit-note">
+      <view wx:if="{{creditWallet.billingMode==='AI_PASS' || aiPassPack || aiPassOrders.length || aiPassMessage || aiPassReadError}}" class="credit-note">
         <text class="credit-card-title">AI 生成次数</text>
         <text wx:if="{{creditWallet.billingMode==='AI_PASS'}}" class="credit-detail">可用 {{creditWallet.availableCredits}} 次，待结算 {{creditWallet.frozenCredits}} 次</text>
         <text wx:if="{{creditWallet.billingMode==='AI_PASS'}}" class="credit-detail">确认生成后预占 1 次。参考图生成成功后结算，确认失败后解除预占。可用次数以此处余额为准。</text>
         <view wx:if="{{aiPassPack}}" class="credit-package">
           <view><text class="credit-card-title">{{aiPassPack.name}}</text><text class="credit-detail">{{aiPassPack.passes}} 次 · ¥{{aiPassPack.price}}</text></view>
-          <button size="mini" bindtap="onAiPassCreate" disabled="{{aiPassBusy || aiPassLoading || aiPassCreationBlocked}}">创建订单</button>
+          <button id="ai-order-create" size="mini" bindtap="onAiPassCreate" disabled="{{aiPassBusy || aiPassLoading || aiPassCreationBlocked}}">创建订单</button>
         </view>
-        <text wx:if="{{aiPassPack && aiPassCreationBlocked && !aiPassLoading}}" class="credit-detail">请先查看待处理的原订单，必要时刷新结果。核对完成前请勿重复付款。</text>
+        <text wx:if="{{aiPassPack && aiPassCreationBlocked && !aiPassLoading && !aiPassReadError}}" class="credit-detail">请先查看待处理的原订单，必要时刷新结果。核对完成前请勿重复付款。</text>
+        <text wx:if="{{aiPassReadError}}" class="credit-error" role="alert">{{aiPassReadError}}</text>
         <text wx:if="{{aiPassMessage}}" class="credit-detail" role="status">{{aiPassMessage}}</text>
         <view wx:for="{{aiPassOrders}}" wx:key="orderNo" class="credit-package ai-pass-order">
           <view><text class="credit-card-title">{{item.name}} · ¥{{item.price}}</text>
@@ -32,12 +33,12 @@
             <text class="credit-detail" selectable>订单号 {{item.orderNo}}</text>
           </view>
           <view class="ai-pass-actions">
-            <button wx:if="{{item.canOpen}}" size="mini" data-order="{{item.orderNo}}" bindtap="onAiPassPay" disabled="{{aiPassBusy || aiPassLoading}}">继续支付</button>
-            <button size="mini" data-order="{{item.orderNo}}" bindtap="onAiPassRefresh" disabled="{{aiPassBusy || aiPassLoading}}">刷新结果</button>
+            <button class="ai-order-pay" wx:if="{{item.canOpen && !aiPassReadError}}" size="mini" data-order="{{item.orderNo}}" bindtap="onAiPassPay" disabled="{{aiPassBusy || aiPassLoading}}">继续支付</button>
+            <button class="ai-order-refresh" size="mini" data-order="{{item.orderNo}}" bindtap="onAiPassRefresh" disabled="{{aiPassBusy || aiPassLoading}}">刷新结果</button>
           </view>
         </view>
-        <button wx:if="{{aiPassHasMore}}" class="credit-refresh" bindtap="onAiPassMore" disabled="{{aiPassLoading || aiPassBusy}}">更多订单</button>
-        <button wx:elif="{{aiPassMessage && !aiPassOrders.length}}" class="credit-refresh" bindtap="onAiPassReload" disabled="{{aiPassLoading || aiPassBusy}}">刷新 AI 次数订单</button>
+        <button id="ai-order-more" wx:if="{{aiPassHasMore && !aiPassReadError}}" class="credit-refresh" bindtap="onAiPassMore" disabled="{{aiPassLoading || aiPassBusy}}">更多订单</button>
+        <button id="ai-order-reload" wx:elif="{{aiPassReadError || (aiPassMessage && !aiPassOrders.length)}}" class="credit-refresh" bindtap="onAiPassReload" disabled="{{aiPassLoading || aiPassBusy}}">刷新 AI 次数订单</button>
       </view>
       <view wx:if="{{creditWallet && creditWallet.billingMode!=='AI_PASS'}}" class="credit-note">
         <text class="credit-card-title">积分怎样使用</text>
@@ -78,6 +79,6 @@
     </view>
     <view class="bottom-space"></view>
   </scroll-view>
-  <view wx:if="{{!aiPassPack && !aiPassOrders.length}}" class="payment-notice" aria-disabled="true">AI 生成体验版支付暂未开放。</view>
+  <view wx:if="{{!aiPassLoading && !aiPassReadError && !aiPassPack && !aiPassOrders.length}}" class="payment-notice" aria-disabled="true">AI 生成体验版支付暂未开放。</view>
   <login-modal id="login-modal" bind:loginsuccess="onShow" />
 </view>

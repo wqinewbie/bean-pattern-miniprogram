@@ -364,6 +364,11 @@ module.exports = function withTempBeta(page) {
         return '赠送积分不足，本次需要 ' + need + ' 积分，当前可用 ' + known + ' 积分。支付暂未开放。';
       return '本次需要 ' + (need === null ? '服务端报价对应的' : need) + ' 赠送积分，请刷新积分确认可用余额。支付暂未开放。';
     },
+    paidBalanceUnknown() {
+      const { availability, creditWallet, walletError } = this.data;
+      return availability?.billingMode === credits.PAID_PASS && (!!walletError || creditWallet?.billingMode !== credits.PAID_PASS
+        || credits.integer(creditWallet?.availableCredits) === null);
+    },
     checkCreditBalance(required) {
       // A stale wallet can belong to a different billing mode after a configuration change.
       if (this._betaPending && this._betaPending.submissionAttempted) return true;
@@ -426,7 +431,7 @@ module.exports = function withTempBeta(page) {
     maybePrepareCreditQuote() {
       if (this.data.toolsOnlyRelease) { return; }
       const d = this.data;
-      if (d.workbenchMode === 'direct') return;
+      if (d.workbenchMode === 'direct' || this.paidBalanceUnknown()) return;
       if (this._betaAcceptedTask || this._paidSubmissionCheck || d.paidSubmissionRecovery) return;
       if (!this._betaAlive || this._betaOwner !== session() || !d.showGenerationConfirm || !hasSession() || !d.catalogLoaded || !d.styleCatalog || !d.styleCatalog.enabled
           || !d.availability || !d.availability.available || d.availability.settlementLimitReached || !d.uploadedImage || !d.selectedStyle || !d.selectedStyle.enabled
@@ -438,6 +443,10 @@ module.exports = function withTempBeta(page) {
       return this.onGetCreditQuote();
     },
     async onPrimaryGenerate() {
+      // Capture the action advertised on the button before setData clears the
+      // error. Checking space or usage never authorizes a new generation.
+      const spaceOnly = !!this.data.capacityError;
+      const quoteOnly = !!this.data.quoteError;
       if (this.data.toolsOnlyRelease) { this.setData({ betaError: 'AI 生成尚未开放，请使用直接转图或空白画板。' }); return; }
       if (this.data.workbenchMode === 'direct') return;
       if (this._betaOwner !== session()) { this.onShow(); return; }
@@ -450,12 +459,12 @@ module.exports = function withTempBeta(page) {
       if (!hasSession()) return this.onBetaLogin();
       // A retry with an uncertain outcome always retains its original consent,
       // quote and idempotency key. It is never a new authorization or upload.
-      if (this._betaPending && this._betaPending.submissionAttempted) return this.onGenerate();
+      if (this._betaPending && this._betaPending.submissionAttempted) return quoteOnly || spaceOnly ? undefined : this.onGenerate();
       if (this.data.availability?.settlementLimitReached) {
         this.setData({ betaError: '任务扣次正在核对，请稍后刷新。原任务可在“我的图纸”查看。' });
         return this.loadBetaAvailability();
       }
-      if (this.data.creditError) return this.onRefreshCredits();
+      if (this.data.creditError || this.paidBalanceUnknown()) return this.onRefreshCredits();
       const d = this.data, owner = session(), signature = this.creditSignature();
       if (!d.catalogLoaded || !d.availability || !d.availability.available
           || d.styleCatalog && d.styleCatalog.enabled && (!d.selectedStyle || !d.selectedStyle.enabled)) {
@@ -472,7 +481,7 @@ module.exports = function withTempBeta(page) {
         // Starting a new pattern must not spend credits before discovering an
         // already-full box. The save endpoint still handles concurrent fills.
         // Ambiguous submissions above bypass this check and keep their identity.
-        this.setData({ capacityChecking: true, capacityError: '', capacityFull: false, showGenerationConfirm: false });
+        this.setData({ capacityChecking: true, capacityError: '', capacityFull: false, showGenerationConfirm: false, quoteNotice: '' });
         const current = () => this._primaryAction === action && this._betaAlive && !this._betaDestroyed
           && owner === session() && owner === this._betaOwner && signature === this.creditSignature();
         try {
@@ -484,14 +493,19 @@ module.exports = function withTempBeta(page) {
             this.setData({ capacityFull: true, capacityError: '我的图纸已存满（' + capacity.current + '/' + capacity.limit + '），请先整理后再生成。' });
             return;
           }
+          if (spaceOnly) {
+            this.setData({ quoteNotice: quoteOnly ? '图纸空间可用，请重新确认用量。' : '图纸空间可用，尚未提交。点击“立即生成”后才会开始。' });
+            return;
+          }
         } catch (_) {
-          if (current()) this.setData({ capacityError: '暂时无法确认图纸空间，请稍后重试。尚未上传或消耗积分。' });
+          if (current()) this.setData({ capacityError: '暂时无法确认图纸空间。请重新检查，本次未提交生成，也未扣费。' });
           return;
         } finally {
           if (this._primaryAction === action) this.setData({ capacityChecking: false });
         }
         // The short notice beside the button explains upload, processing and
         // saving. This explicit button action replaces the general checkbox.
+        if (this.paidBalanceUnknown()) return;
         this.setData({ showGenerationConfirm: true, privacyConsent: true, betaError: '', quoteError: '' });
         if (d.overseasRequired) {
           this.setData({ betaError: '当前仅支持国内图片处理，本次未提交、未扣积分。' }); return;
@@ -503,12 +517,17 @@ module.exports = function withTempBeta(page) {
           const quote = this.data.quote;
           // A changed price never becomes a larger automatic charge. The new
           // amount is displayed and requires another deliberate button press.
+          if (quoteOnly) {
+            this.setData({ quoteNotice: '已确认本次用量为 ' + quote.credits + ' ' + quote.unitName + '，尚未提交。点击“立即生成”后才会开始。' });
+            return;
+          }
           if (quote.credits !== advertisedCredits) {
             this.setData({ quoteNotice: '本次用量已更新为 ' + quote.credits + ' ' + quote.unitName + '，请再次点击生成确认。' }); return;
           }
           return await this.onGenerate({ quoteId: quote.quoteId, credits: quote.credits, signature, action });
         }
-        return await this.onGenerate();
+        if (!quoteOnly) return await this.onGenerate();
+        this.setData({ quoteNotice: '当前生成配置已变化，尚未提交，请重新确认。' });
       } finally {
         if (this._primaryAction === action) this._primaryAction = null;
       }
@@ -516,7 +535,7 @@ module.exports = function withTempBeta(page) {
     primaryActionCurrent(action) {
       return this._primaryAction === action && this._betaAlive && !this._betaDestroyed
         && action.owner === session() && action.owner === this._betaOwner
-        && action.signature === this.creditSignature() && this.data.privacyConsent;
+        && action.signature === this.creditSignature() && this.data.privacyConsent && !this.paidBalanceUnknown();
     },
     overseasConsentScope() {
       return [this._betaOwner, this.data.processingProvider, this.data.processingRegion,
@@ -525,12 +544,12 @@ module.exports = function withTempBeta(page) {
     async ensureOverseasConsent() { return false; },
     onProcessingDetails() { this.setData({ showProcessingDetails: !this.data.showProcessingDetails }); },
     onRevokeProcessingConsent() {
-      if (this.data.isGenerating || this.data.submissionUncertain) return;
+      if (this.data.isGenerating || this.data.submissionUncertain || this._betaPending?.submissionAttempted || this._betaAcceptedTask) return;
       this._overseasConsents = new Set(); this._primaryAction = null;
       this.resetCreditRequest(true);
-      this.setData({ consentPrompting: false, quoteNotice: '已撤回图片处理授权，当前图片仍保留在本页。' });
+      this.setData({ consentPrompting: false, showGenerationConfirm: false, betaError: '', quoteNotice: '已撤回图片处理授权，当前图片仍保留在本页。' });
     },
-    onRetryQuote() { this.setData({ quoteError: '', betaError: '' }); return this.onPrimaryGenerate(); },
+    onRetryQuote() { if (this.data.quoteError) return this.onPrimaryGenerate(); },
     canChangeCreditRequest() {
       if (this._betaAcceptedTask) {
         this.setData({ betaError: '任务已提交，请先查看本次生成进度，或从我的图纸进入。' });
@@ -636,14 +655,17 @@ module.exports = function withTempBeta(page) {
         if (!this.checkCreditBalance(selectedStyle.credits)) return;
         // This only prepares a quote. The main button may continue the same
         // explicit action when its captured context and displayed price match.
+        const previous = this._betaPending;
+        const reuse = previous?.retryQuote && !previous.submissionAttempted && previous.owner === owner
+          && previous.signature === this.creditSignature() && previous.upload;
         this.resetCreditRequest(false);
         epoch = this._quoteEpoch;
-        pending = { signature: this.creditSignature(), owner, clientRequestId: beta.requestId(), styleKey: selectedStyle.styleKey };
+        pending = { signature: this.creditSignature(), owner, clientRequestId: reuse ? previous.clientRequestId : beta.requestId(), styleKey: selectedStyle.styleKey };
         this._betaPending = pending;
         this.setData({ quotePreparing: true, quoteError: '', betaError: '' });
-        pending.upload = this._betaReuseTaskId
+        pending.upload = reuse || (this._betaReuseTaskId
           ? await request.get('/ai/task/' + encodeURIComponent(this._betaReuseTaskId) + '/reuse-upload', { clientRequestId: pending.clientRequestId })
-          : await request.uploadImage(uploadedImage, '/ai/temp-beta/upload', { clientRequestId: pending.clientRequestId });
+          : await request.uploadImage(uploadedImage, '/ai/temp-beta/upload', { clientRequestId: pending.clientRequestId }));
         if (!this.quoteRequestCurrent(pending, owner, epoch)) return;
         const { uploadToken } = pending.upload;
         const response = await request.post('/ai/temp-beta/quote', {
@@ -670,7 +692,10 @@ module.exports = function withTempBeta(page) {
         if (this.checkCreditBalance(quote.credits)) this.scheduleQuoteExpiry();
       } catch (err) {
         if (this._betaAlive && owner === session() && (epoch === undefined || epoch === this._quoteEpoch)) {
-          this.setData({ betaError: beta.friendlyError(err), quoteError: beta.friendlyError(err), quote: null });
+          const network = /network|request:fail|网络|timeout|超时/i.test(String(err?.message || ''));
+          if (pending && pending.upload && network) pending.retryQuote = true;
+          const message = network ? '网络异常，用量未确认。本次未提交生成，也未消耗次数或积分。' : beta.friendlyError(err);
+          this.setData({ betaError: message, quoteError: message, quote: null });
         }
       } finally { if (this._betaAlive && owner === session() && epoch === this._quoteEpoch) this.setData({ quotePreparing: false }); }
     },

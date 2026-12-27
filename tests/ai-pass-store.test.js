@@ -253,3 +253,22 @@ test('mismatched order or price is not opened and hidden outstanding orders bloc
   await current.onAiPassCreate();
   assert.equal(requests.length,prior);
 });
+
+test('list outage blocks stale checkout and successful reload clears only the read error', async () => {
+  const current = page();
+  sale.orders = [ORDER];
+  await current.loadAiPassStore();
+  assert.equal(current.data.aiPassOrders[0].canOpen, true);
+  current.data.aiPassMessage = '支付结果未确认';
+  const savedApi = request.forOwner;
+  request.forOwner = () => ({ get: async () => { throw new Error('network'); } });
+  try { await current.loadAiPassStore(); } finally { request.forOwner = savedApi; }
+  assert.equal(current.data.aiPassCreationBlocked, true);
+  assert.match(current.data.aiPassReadError, /请刷新/);
+  await current.onAiPassPay({ currentTarget: { dataset: { order: ORDER.orderNo } } });
+  assert.equal(requests.length, 0);
+  await current.onAiPassReload();
+  assert.equal(current.data.aiPassReadError, '');
+  assert.equal(current.data.aiPassMessage, '支付结果未确认');
+  assert.equal(current.data.aiPassOrders[0].canOpen, true);
+});

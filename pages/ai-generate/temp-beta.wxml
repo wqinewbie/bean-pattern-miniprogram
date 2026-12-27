@@ -1,4 +1,4 @@
-<view class="beta-page flow-generate {{workbenchMode === 'ai' && uploadedImage ? 'flow-with-notice' : ''}}" style="padding-top:{{betaTopInset}}px" wx:if="{{tempAiBeta}}">
+<view class="beta-page flow-generate {{workbenchMode === 'ai' && uploadedImage ? 'flow-with-notice' : ''}}" style="padding-top:0;min-height:calc(100vh - {{betaTopInset}}px)" wx:if="{{tempAiBeta}}">
   <view class="flow-heading-row"><text class="beta-title">制作</text><text class="flow-text-action" bindtap="onBetaPatterns">我的图纸 ›</text></view>
   <view class="flow-mode-switch" role="tablist" aria-label="制作方式">
     <button id="workbench-direct" class="flow-mode {{workbenchMode === 'direct' ? 'flow-mode-active' : ''}}" bindtap="onDirectConvert" role="tab" aria-selected="{{workbenchMode === 'direct'}}">直接转图</button>
@@ -8,9 +8,9 @@
   <text wx:if="{{workbenchNotice}}" class="flow-quote-status">{{workbenchNotice}}</text>
   <view wx:if="{{betaError && (workbenchMode === 'direct' || !quoteError)}}" class="flow-inline-error"><text>{{betaError}}</text></view>
   <block wx:if="{{workbenchMode === 'ai' && !toolsOnlyRelease}}">
-    <view wx:if="{{capacityError}}" class="flow-inline-error"><text>{{capacityError}}</text><text wx:if="{{capacityFull}}" class="flow-text-action" bindtap="onBetaPatterns">整理我的图纸 ›</text></view>
-    <view wx:if="{{styleError}}" class="flow-inline-error"><text>{{styleError}}</text><text class="flow-text-action" bindtap="loadStyleCatalog">重试读取风格</text></view>
-    <view wx:if="{{availabilityError}}" class="flow-inline-error"><text>{{availabilityError}}</text><text class="flow-text-action" bindtap="loadBetaAvailability">重试读取体验状态</text></view>
+    <view wx:if="{{capacityError}}" class="flow-inline-error"><text>{{capacityError}}</text><text id="ai-capacity-library" wx:if="{{capacityFull}}" class="flow-text-action" bindtap="onBetaPatterns">整理我的图纸 ›</text></view>
+    <view wx:if="{{styleError}}" class="flow-inline-error"><text>{{styleError}}</text><text id="ai-style-retry" class="flow-text-action" bindtap="loadStyleCatalog">重试读取风格</text></view>
+    <view wx:if="{{availabilityError}}" class="flow-inline-error"><text>{{availabilityError}}</text><text id="ai-availability-retry" class="flow-text-action" bindtap="loadBetaAvailability">重试读取体验状态</text></view>
     <view wx:if="{{catalogLoaded && availability.requiresQuote && !(styleCatalog.enabled && (styleCatalog.styles.length > 1 || selectedStyle.enabled))}}" class="flow-inline-error"><text>暂未读取可用风格和生成用量。</text><text class="flow-text-action" bindtap="loadStyleCatalog">重试读取风格</text></view>
     <view wx:if="{{availability.settlementLimitReached}}" class="flow-inline-error">
       <text>任务扣次正在核对，暂不接受新任务。请先查看原任务，勿重复提交。</text>
@@ -21,9 +21,9 @@
       <text class="flow-text-action" bindtap="onBetaPatterns">查看原任务</text>
     </view>
     <text wx:if="{{availability && !availability.available}}" class="flow-quote-status">当前账号暂不可用，或限量体验暂未开放。</text>
-    <view wx:if="{{walletError && !creditError}}" class="flow-inline-error"><text>余额暂未读取，请刷新后确认。</text><text class="flow-text-action" bindtap="onRefreshCredits">{{creditRefreshLoading ? '读取中…' : '刷新余额'}}</text></view>
+    <view wx:if="{{walletError && !creditError}}" class="flow-inline-error"><text>余额暂未读取，请刷新后确认。</text><text id="ai-wallet-retry" class="flow-text-action" bindtap="onRefreshCredits">{{creditRefreshLoading ? '读取中…' : '刷新余额'}}</text></view>
     <text wx:if="{{quoteNotice}}" class="flow-quote-status">{{quoteNotice}}</text>
-    <view wx:if="{{quoteError}}" class="flow-inline-error"><text>{{quoteError}}</text><text class="flow-text-action" bindtap="onRetryQuote">重新确认用量</text></view>
+    <view wx:if="{{quoteError}}" class="flow-inline-error"><text>{{quoteError}}</text><text wx:if="{{!capacityError}}" id="ai-retry-quote" class="flow-text-action" bindtap="onRetryQuote">重新确认用量</text></view>
     <view wx:if="{{creditError}}" class="flow-inline-error">
       <text>{{creditError}}</text>
       <text id="ai-shortage-orders" wx:if="{{availability.billingMode === 'AI_PASS'}}" class="flow-text-action" bindtap="onCreditCenter">次数与订单 ›</text>
@@ -73,7 +73,7 @@
       <text class="beta-small">{{availability.billingMode === 'AI_PASS' ? '提交时预占 1 次，AI 参考图成功后结算，确认失败后解除预占。可用次数见“次数与订单”。' : 'AI 参考图成功后扣除所示积分，AI 生成失败返还积分。'}}参考图生成成功后，转图纸失败可免费重转。</text>
       <text class="beta-small">本体验版仅使用中国境内图像处理服务。</text>
       <text class="flow-text-action" id="ai-privacy" bindtap="onBetaPrivacy">隐私政策与删除说明 ›</text>
-      <text wx:if="{{privacyConsent || crossBorderConsent}}" class="flow-text-action" id="ai-consent-revoke" bindtap="onRevokeProcessingConsent">撤回图片处理授权</text>
+      <text wx:if="{{(privacyConsent || crossBorderConsent) && !isGenerating && !submissionUncertain && !submittedTaskReady}}" class="flow-text-action" id="ai-consent-revoke" bindtap="onRevokeProcessingConsent">撤回图片处理授权</text>
     </view>
   </view>
   <view class="flow-primary-bar">
@@ -93,7 +93,7 @@
       <text wx:elif="{{!sessionReady}}">登录并继续</text>
       <text wx:elif="{{submissionUncertain}}">重试本次生成</text>
       <text wx:elif="{{creditRefreshLoading}}">正在刷新余额…</text>
-      <text wx:elif="{{capacityChecking}}">正在开始…</text>
+      <text wx:elif="{{capacityChecking}}">正在检查图纸空间…</text>
       <text wx:elif="{{isGenerating || quotePreparing}}">正在开始…</text>
       <text wx:elif="{{styleError}}">生成配置读取失败</text>
       <text wx:elif="{{availabilityError}}">体验状态读取失败</text>
@@ -103,9 +103,9 @@
       <text wx:elif="{{availability.settlementLimitReached && !submissionUncertain}}">刷新扣次核对状态</text>
       <text wx:elif="{{styleCatalog.enabled && !selectedStyle.enabled}}">暂无可用风格</text>
       <text wx:elif="{{availability.requiresQuote && !styleCatalog.enabled}}">请先重试读取风格</text>
-      <text wx:elif="{{capacityFull}}">整理后重试生成</text>
+      <text wx:elif="{{availability.billingMode === 'AI_PASS' && (walletError || !creditWallet || creditWallet.billingMode !== 'AI_PASS')}}">刷新可用次数</text>
       <text wx:elif="{{creditError}}">刷新余额后继续</text>
-      <text wx:elif="{{capacityError}}">重试检查图纸空间</text>
+      <text wx:elif="{{capacityError}}">重新检查图纸空间</text>
       <text wx:elif="{{quoteError}}">重新确认用量</text>
       <text wx:elif="{{quote}}">立即生成 · {{quote.credits}} {{quote.unitName}}</text>
       <text wx:else>立即生成{{selectedStyle.enabled ? ' · ' + selectedStyle.credits + ' ' + (selectedStyle.unitName || '积分') : ''}}</text>

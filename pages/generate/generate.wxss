@@ -566,3 +566,6 @@
   color: #A1887F;
   font-weight: 600;
 }
+
+.kit-notice { color: #7d4834; font-size: 14px; line-height: 1.5; }
+.kit-notice #legacy-kit-retry { display: inline-block; padding: 8px 0; font-weight: 600; text-decoration: underline; }

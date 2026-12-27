@@ -14,7 +14,7 @@ Page({
     showCatalog: false, loggedIn: false,
     creditWallet: null, creditPackages: [], creditUnitName: '金币', creditsPerYuan: null,
     creditLoading: false, creditError: '', walletError: '', paymentEnabled: false,
-    aiPassPack: null, aiPassOrders: [], aiPassHasMore: false, aiPassCreationBlocked: true, aiPassLoading: false, aiPassBusy: false, aiPassMessage: '',
+    aiPassPack: null, aiPassOrders: [], aiPassHasMore: false, aiPassCreationBlocked: true, aiPassLoading: false, aiPassBusy: false, aiPassMessage: '', aiPassReadError: '',
 
     // 会员状态
     isVip: false,
@@ -77,7 +77,7 @@ Page({
     this.setData({ loggedIn: !!owner, aiPassBusy: !!this._aiPassAction });
     if (owner !== this._creditOwner) {
       this._creditOwner = owner;
-      this.setData({ aiPassPack: null, aiPassOrders: [], aiPassHasMore: false, aiPassCreationBlocked: true, aiPassMessage: '' });
+      this.setData({ aiPassPack: null, aiPassOrders: [], aiPassHasMore: false, aiPassCreationBlocked: true, aiPassMessage: '', aiPassReadError: '' });
       this._ordersEpoch = (this._ordersEpoch || 0) + 1;
       this.setData({ creditWallet: null, creditPackages: [], orders: [], ordersLoading: false, ordersLoaded: false, ordersError: '', walletError: '', creditError: '' });
     }

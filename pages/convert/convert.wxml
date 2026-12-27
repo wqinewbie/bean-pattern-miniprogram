@@ -1,4 +1,5 @@
-<scroll-view scroll-y class="workbench-scroll">
+<view style="height:{{betaTopInset}}px"></view>
+<scroll-view scroll-y class="workbench-scroll" style="height:calc(100vh - {{betaTopInset}}px)">
   <include src="../ai-generate/temp-beta.wxml" />
 </scroll-view>
 <include src="../ai-generate/crop-adjust.wxml" />

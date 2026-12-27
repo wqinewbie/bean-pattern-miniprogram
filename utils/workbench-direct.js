@@ -27,12 +27,12 @@ module.exports = patternOp.withOwner({
     customMode: false,
     customConfirmed: false,
     customSizeVal: '',
-    brandList: [],
+    brandList: [], brandLoading: false, brandError: '',
     brandIndex: 0,
     brandDisplayTitle: 'MARD',
-    colorCountLabel: '全部色号',
+    colorCountLabel: '标准 291 色',
     colorCountValue: 0,
-    colorCountOptions: [{ value: 0, label: '全部色号' }],
+    colorCountOptions: [{ value: 0, label: '标准 291 色' }],
     gridSizeIndex: 5,
     gridSizeOptions: [
       { value: 24, label: '长边 24 格' },
@@ -46,7 +46,7 @@ module.exports = patternOp.withOwner({
     // AppSelect 下拉选项格式化（text + value）
     sizeOptionsSelect: [],
     brandOptionsSelect: [],
-    colorCountOptionsSelect: [{ text: '全部色号', value: 0 }],
+    colorCountOptionsSelect: [{ text: '标准 291 色', value: 0 }],
     pixelationMode: 'average',
     // 相似度阈值：28 在真实图片 A/B 测试中兼顾颜色层次和碎色控制。
     similarityThreshold: 28,
@@ -131,13 +131,12 @@ module.exports = patternOp.withOwner({
     this.setData({ colorCountOptionsSelect: opts });
   },
 
-  _buildColorCountOptions(kits) {
+  _buildColorCountOptions(kits, brand = 'MARD') {
     return [
-      { value: 0, label: '全部色号' },
-      ...(kits || []).map(k => {
-        const value = Number(k) || 0;
-        return { value, label: `${value}色` };
-      }).filter(item => item.value > 0)
+      { value: 0, label: brand === 'MARD' ? '标准 291 色' : '全部色号' },
+      ...Array.from(new Set((kits || []).map(k => typeof k === 'string' && /^\d+$/.test(k) ? Number(k) : k)))
+        .filter(n => Number.isSafeInteger(n) && n > 0 && n <= 512)
+        .map(value => ({ value, label: `${value}色` }))
     ];
   },
 
@@ -178,22 +177,24 @@ module.exports = patternOp.withOwner({
   addScrollHintAnimation() {},
 
   loadBrandsFromServer() {
-    this._ownedRequest.get('/bead/brands').then((data) => {
-      if (!data || typeof data !== 'object') throw new Error('empty brands');
-      const brandNames = Object.keys(data);
+    if (this.data.brandLoading || this.data.loading) return;
+    this.setData({ brandLoading: true, brandError: '' });
+    return this._ownedRequest.get('/bead/brands').then((data) => {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('empty brands');
+      const brandNames = Object.keys(data).filter(name => name.trim() && Array.isArray(data[name]));
       if (!brandNames.length) throw new Error('empty brands');
 
       const brandRows = brandNames.map((name) => ({ id: name, name }));
       const firstBrand = brandRows[0];
       const kits = data[firstBrand.name] || [];
-      const colorCountOptions = this._buildColorCountOptions(kits);
+      const colorCountOptions = this._buildColorCountOptions(kits, firstBrand.name);
 
       this.setData({
-        brandList: brandRows,
+        brandLoading: false, brandList: brandRows,
         brandIndex: 0,
         brandDisplayTitle: firstBrand.name,
         colorCountOptions,
-        colorCountLabel: '全部色号',
+        colorCountLabel: colorCountOptions[0].label,
         colorCountValue: 0,
         _brandKitsMap: data
       });
@@ -201,22 +202,21 @@ module.exports = patternOp.withOwner({
       this._updateColorCountOptionsSelect();
     }).catch(() => {
       this.setData({
-        brandList: [{ id: 'mard', name: 'MARD' }],
-        brandIndex: 0,
-        brandDisplayTitle: 'MARD',
-        colorCountOptions: [
-          { value: 0, label: '全部色号' },
-          { value: 24, label: '24色' }, { value: 48, label: '48色' },
-          { value: 72, label: '72色' }, { value: 96, label: '96色' }
-        ],
-        colorCountLabel: '全部色号',
-        colorCountValue: 0,
-        _brandKitsMap: { mard: [24, 48, 72, 96] }
+        // The stable compiler bundles the complete MARD palette. Smaller kits
+        // require actual catalog rows and must never be guessed during an outage.
+        brandLoading: false, brandError: '套装列表暂未读取，目前仅可选 MARD 标准 291 色。',
+        brandList: [{ id: 'MARD', name: 'MARD' }],
+        brandIndex: 0, brandDisplayTitle: 'MARD',
+        colorCountOptions: this._buildColorCountOptions([]),
+        colorCountLabel: '标准 291 色', colorCountValue: 0,
+        _brandKitsMap: { MARD: [] }
       });
       this._updateBrandOptionsSelect();
       this._updateColorCountOptionsSelect();
     });
   },
+
+  onRetryBrands() { if (this.data.brandError) return this.loadBrandsFromServer(); },
 
   onBrandChange(e) {
     this.applyBrandIndex(parseInt(e.detail.value));
@@ -224,20 +224,27 @@ module.exports = patternOp.withOwner({
 
   applyBrandIndex(idx) {
     const brandRow = this.data.brandList[idx];
+    if (!brandRow || this.data.brandLoading || idx === this.data.brandIndex) return;
     const brandKey = brandRow && (brandRow.name || brandRow.id) ? String(brandRow.name || brandRow.id) : '';
     const kitsMap = this.data._brandKitsMap || {};
     const kits = kitsMap[brandKey] || [];
 
-    const colorCountOptions = this._buildColorCountOptions(kits);
+    const colorCountOptions = this._buildColorCountOptions(kits, brandKey);
     const title = brandRow ? (brandRow.name || brandRow.label || brandRow.id || 'MARD') : 'MARD';
     this.setData({
       brandIndex: idx,
       brandDisplayTitle: title,
       colorCountOptions,
-      colorCountLabel: '全部色号',
+      colorCountLabel: colorCountOptions[0].label,
       colorCountValue: 0
     });
     this._updateColorCountOptionsSelect();
+  },
+
+  onSamplingToggle() {
+    if (this.data.loading) return;
+    // The existing conversion URL uses 'dominant' for the nearest center sample.
+    this.setData({ pixelationMode: this.data.pixelationMode === 'dominant' ? 'average' : 'dominant' });
   },
 
   onMirrorToggle() {
@@ -453,6 +460,7 @@ module.exports = patternOp.withOwner({
 
   onGenerate() {
     if (this.data.loading || this._directImageWork || this._directCropBusy) return;
+    if (this.data.brandLoading) { wx.showToast({ title: '正在读取色卡，请稍候', icon: 'none' }); return; }
     this.setData({ loading: true });
     ensureProfileComplete().then((ok) => {
       if (!ok) { this.setData({ loading: false }); return; }
@@ -490,7 +498,7 @@ module.exports = patternOp.withOwner({
       }
       const algo = 'standard';
       const colorCount = colorCountValue || 0;
-      const pixelationMode = 'average';
+      const pixelationMode = this.data.pixelationMode === 'dominant' ? 'dominant' : 'average';
       const mirrorOn = !!this.data.mirrorOn;
 
       this._flowId = 'flow_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);

@@ -2,6 +2,7 @@
 
 /* Keep native page scrolling at zero: its retained offset can displace Canvas2D
    on the next page. Form controls still scroll inside this viewport. */
+page { background: #fff9ed; }
 .workbench-scroll { height: 100vh; width: 100%; box-sizing: border-box; }
 
 /* One responsive workbench. The bottom action sits above the actual custom tab. */
