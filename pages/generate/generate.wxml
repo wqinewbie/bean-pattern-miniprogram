@@ -1,4 +1,4 @@
-<view wx:if="{{patternAccountInvalid}}" style="padding:80rpx"><text>登录状态已变化，请重新打开转换页面。</text><button bindtap="onBack">返回</button></view>
+<view wx:if="{{patternAccountInvalid}}" class="bp-session-changed"><view class="bp-state-card"><text class="bp-state-title">登录状态已变化</text><text class="bp-state-copy">请重新打开转换页面。</text><button class="bp-primary" bindtap="onBack">返回</button></view></view>
 <view wx:else class="generate-page">
   <page-nav-bar title="转图纸设置" showBack="{{true}}" bind:back="onBack" />
 

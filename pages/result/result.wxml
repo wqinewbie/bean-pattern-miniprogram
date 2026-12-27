@@ -1,4 +1,4 @@
-<view wx:if="{{patternAccountInvalid}}" style="padding:80rpx"><text>登录状态已变化，请从自己的记录重新打开图纸。</text><button bindtap="onBack">返回</button></view>
+<view wx:if="{{patternAccountInvalid}}" class="bp-session-changed"><view class="bp-state-card"><text class="bp-state-title">登录状态已变化</text><text class="bp-state-copy">请从自己的记录重新打开图纸。</text><button class="bp-primary" bindtap="onBack">返回</button></view></view>
 <view wx:else class="container">
 
   <!-- 顶部导航 -->

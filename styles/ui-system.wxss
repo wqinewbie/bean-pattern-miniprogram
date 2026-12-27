@@ -15,6 +15,15 @@ page {
 .bp-secondary { background: #fff; color: var(--bp-accent); border: 1px solid var(--bp-line); }
 .bp-primary::after, .bp-secondary::after { border: 0; }
 .bp-primary[disabled], .bp-secondary[disabled] { background: #eee8df; color: #776f66; border-color: #e0d8cd; }
+.bp-session-changed {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: 88px 0 24px;
+  padding: calc(88px + env(safe-area-inset-top)) 0 calc(24px + env(safe-area-inset-bottom));
+}
 .bp-state-card { margin: 20px 16px; padding: 24px 18px; background: #fff; border: 1px solid var(--bp-line); border-radius: var(--bp-radius); text-align: center; }
 .bp-state-title { display: block; font-size: 18px; line-height: 1.45; font-weight: 700; margin-bottom: 8px; }
 .bp-state-copy { display: block; font-size: 14px; line-height: 1.65; color: var(--bp-muted); margin-bottom: 18px; }
