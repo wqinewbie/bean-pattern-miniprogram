@@ -244,6 +244,8 @@ Page(patternOp.withOwner({
         else this.setData({ loadError: '这条旧记录没有可用的 AI 任务编号，请返回我的图纸查看其他记录。' });
         return;
       }
+      const manualRevision = isExperiencePattern && (data.manualRevision === true
+        || data.experiencePattern?.sizingMode === 'MANUAL_EDIT' || (sourceType === 'DRAFT' && !!data.sourceBoxId));
       const savedTaskId = sourceType === 'BOX' && isExperiencePattern && typeof data.sourceTaskId === 'string'
         ? data.sourceTaskId.trim() : '';
       let parsedMappedPixelData = [];
@@ -317,7 +319,7 @@ Page(patternOp.withOwner({
       // The view and editor use palette indexes. Keep the original serialized cells
       // in the logic layer for revision and linked-record comparisons.
       this.setData({ compactDraftRecovery, compactDraftReadOnly: compactDraftRecovery && !this._compactDraftRevision,
-        privateOriginal: data.privateOriginal === true, sourceHistoryId: protocol.wireId(data.sourceHistoryId), isExperiencePattern, sourceTaskId, sourceBoxId: data.sourceBoxId || null, patternKind: data.patternKind || '', name: data.name || '', sourceUrl: data.sourceUrl || '', originalUrl, currentPreviewUrl: originalUrl, currentSize: data.gridSize || 64, brandName: (data.brand || 'MARD').toUpperCase(), colorCount: data.colorCount || parsedColorPalette.length, gridData: parsedGridData, colorPalette: parsedColorPalette, totalBeads, hasPatternData, hasResultData: hasPatternData, renderedPatternUrl, activeTab, boxId: returnedBoxId, draftId: returnedDraftId, historyId: returnedHistoryId, linkedHistoryBoxId, isSaved, canEnterFocusMode, loading: false, isHydrated: true, initialLoading: hasPatternData ? true : false, isAiStyle, aiStyleTag }, () => { if (hasPatternData && !renderedPatternUrl) setTimeout(() => this._generatePatternPreview2d(), 200); this.ensureMirroredOriginalUrl(); });
+        privateOriginal: data.privateOriginal === true, sourceHistoryId: protocol.wireId(data.sourceHistoryId), isExperiencePattern, manualRevision, sourceTaskId, sourceBoxId: data.sourceBoxId || null, patternKind: data.patternKind || '', name: data.name || '', sourceUrl: data.sourceUrl || '', originalUrl, currentPreviewUrl: originalUrl, currentSize: data.gridSize || 64, brandName: (data.brand || 'MARD').toUpperCase(), colorCount: data.colorCount || parsedColorPalette.length, gridData: parsedGridData, colorPalette: parsedColorPalette, totalBeads, hasPatternData, hasResultData: hasPatternData, renderedPatternUrl, activeTab, boxId: returnedBoxId, draftId: returnedDraftId, historyId: returnedHistoryId, linkedHistoryBoxId, isSaved, canEnterFocusMode, loading: false, isHydrated: true, initialLoading: hasPatternData ? true : false, isAiStyle, aiStyleTag }, () => { if (hasPatternData && !renderedPatternUrl) setTimeout(() => this._generatePatternPreview2d(), 200); this.ensureMirroredOriginalUrl(); });
       const linked = sourceType !== 'BOX' && this._linkedSourcePixels && protocol.wireId(data.boxId);
       if (linked) {
         this._linkedBoxReadEpoch = epoch;

@@ -34,7 +34,7 @@
       <text class="stat-num">{{creditMode ? (creditWallet ? creditWallet.availableCredits : '—') : magicCount}}</text>
       <view class="stat-label-row">
         <image class="stat-icon" src="/assets/icons/lucide-wand2-purple.svg" mode="aspectFit"/>
-        <text class="stat-label">{{creditMode ? 'AI积分' : 'AI魔法'}}</text>
+        <text class="stat-label">{{creditMode ? (creditWallet.billingMode==='AI_PASS' ? 'AI 次数' : 'AI 余额') : 'AI魔法'}}</text>
       </view>
     </view>
     <view class="stat-divider"></view>
@@ -58,14 +58,14 @@
   <scroll-view scroll-y class="scroll-body">
 
     <!-- VIP卡 -->
-    <view class="vip-card" bindtap="onVip">
+    <view id="profile-wallet" class="vip-card" bindtap="onVip">
       <view class="vip-glow"></view>
       <view class="vip-left">
-        <text class="vip-title">{{creditMode ? '我的积分' : '✨ 我的积分与套餐'}}</text>
-        <text wx:if="{{creditMode}}" class="profile-credit-balance">{{creditWallet ? creditWallet.availableCredits : '—'}}<text class="profile-credit-unit"> 可用积分</text></text>
-        <text class="vip-sub">{{walletError ? '余额暂未读取，进入后可刷新' : '查看可用积分与使用说明'}}</text>
+        <text class="vip-title">{{creditMode ? (creditWallet.billingMode==='AI_PASS' ? 'AI 生成次数' : (creditWallet ? '我的积分' : 'AI 余额')) : '我的积分与套餐'}}</text>
+        <text wx:if="{{creditMode}}" class="profile-credit-balance">{{creditWallet ? creditWallet.availableCredits : '—'}}<text class="profile-credit-unit"> {{creditWallet.billingMode==='AI_PASS' ? '次可用' : (creditWallet ? '可用积分' : '待查询')}}</text></text>
+        <text class="vip-sub">{{walletError ? '余额暂未读取，进入后可刷新' : (creditWallet.billingMode==='AI_PASS' ? (creditWallet.frozenCredits ? '待结算 ' + creditWallet.frozenCredits + ' 次' : '查看生成次数与订单') : '查看余额与使用说明')}}</text>
       </view>
-      <view class="vip-btn">查看积分</view>
+      <view class="vip-btn">{{creditWallet.billingMode==='AI_PASS' ? '次数与订单' : '查看余额'}}</view>
     </view>
 
     <!-- 我的创作空间 -->

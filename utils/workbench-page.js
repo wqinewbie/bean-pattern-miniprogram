@@ -55,7 +55,8 @@ module.exports = {
     const incoming = entry.consume();
     const app = getApp();
     if (incoming) {
-      this.setData({ workbenchMode: incoming.mode });
+      if (this.data.toolsOnlyRelease) this.setData({ workbenchMode: incoming.mode });
+      else this.switchWorkbenchMode(incoming.mode);
       if (incoming.imageUrl) this._betaIncomingImage = incoming;
     } else if (app && app.globalData && app.globalData.tempBetaRetry) {
       this.setData({ workbenchMode: 'ai' });

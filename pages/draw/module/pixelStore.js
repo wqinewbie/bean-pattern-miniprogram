@@ -228,6 +228,49 @@ class PixelStore {
     }
   }
 
+  // Require a complete, opaque border. MARD T1 and H2 can alternate
+  // around a white matte. Include both only when both occur on the edge.
+  rimColors() {
+    const w = this.gridSize, h = this.gridRows, pixels = this.indices;
+    if (w < 3 || h < 3 || this.colorUsage.size < 2) return null;
+    const indices = new Set();
+    for (let x = 0; x < w; ++x) {
+      indices.add(pixels[x]);
+      indices.add(pixels[pixels.length - w + x]);
+    }
+    for (let y = 1; y < h - 1; ++y) {
+      indices.add(pixels[y * w]);
+      indices.add(pixels[(y + 1) * w - 1]);
+    }
+    if (indices.has(0) || indices.size > 2 || this.colorUsage.size <= indices.size) return null;
+    if (indices.size === 2) {
+      const whites = new Set(['#FFFFFF', '#FEFFFF']);
+      for (const i of indices) if (!whites.has(this.palette[i])) return null;
+    }
+    return indices;
+  }
+
+  exteriorOffsets() {
+    const colors = this.rimColors();
+    if (!colors) return [];
+    // Every edge cell is reachable from the first corner. No diagonals,
+    // tolerance, recolouring or changes to enclosed islands.
+    const w = this.gridSize, pixels = this.indices;
+    const seen = new Uint8Array(pixels.length), offsets = [0];
+    seen[0] = 1;
+    const visit = i => {
+      if (!seen[i] && colors.has(pixels[i])) { seen[i] = 1; offsets.push(i); }
+    };
+    for (let p = 0; p < offsets.length; ++p) {
+      const i = offsets[p];
+      if (i % w) visit(i - 1);
+      if (i % w < w - 1) visit(i + 1);
+      if (i >= w) visit(i - w);
+      if (i + w < pixels.length) visit(i + w);
+    }
+    return offsets;
+  }
+
   getColorUsageMap() {
     return new Map(this.colorUsage);
   }

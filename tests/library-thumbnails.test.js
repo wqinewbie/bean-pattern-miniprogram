@@ -84,3 +84,28 @@ test('changed grids discard the old cover and export failure keeps the result ca
   assert.equal(page.data.filteredPatterns[0].boxId, '1');
   assert.equal(page.data.filteredPatterns[0].thumbnailUrl, '');
 });
+
+test('a private cover error belongs only to the displayed URL and live owner epoch', () => {
+  const { page, state } = fixture();
+  page._sources.BOX.rows = [];
+  const task = { taskId: 'test-cover', status: 'SUCCESS', aiImageUrl: 'https://fixture.invalid/one' };
+  page._sources.TASK.rows = [task];
+  page.publishRows(20);
+  const row = () => page.data.filteredPatterns[0];
+  const error = { currentTarget: { dataset: { key: row().key, src: task.aiImageUrl, epoch: row().thumbnailEpoch } } };
+  page.onCoverError(error);
+  page.publishRows(20);
+  assert.equal(row().coverFailed, true);
+  task.aiImageUrl = 'https://fixture.invalid/two';
+  page.publishRows(20);
+  page.onCoverError(error);
+  assert.equal(row().coverFailed, false);
+  error.currentTarget.dataset.src = task.aiImageUrl;
+  ++page._epoch;
+  page.onCoverError(error);
+  assert.equal(row().coverFailed, false);
+  state.owner = 'other';
+  error.currentTarget.dataset.epoch = page._epoch;
+  page.onCoverError(error);
+  assert.equal(row().coverFailed, false);
+});

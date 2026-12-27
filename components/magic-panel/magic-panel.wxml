@@ -1,22 +1,23 @@
 <view class="bottom-sheet magic-panel {{show ? 'bottom-sheet--show' : ''}}">
-  <text class="panel-title">{{creditMode ? 'AI 积分' : 'AI 体验额度'}}</text>
+  <text class="panel-title">{{creditMode ? (creditWallet.billingMode==='AI_PASS' ? 'AI 生成次数' : 'AI 余额') : 'AI 体验额度'}}</text>
   <block wx:if="{{creditMode}}">
-    <text class="panel-sub-title">{{creditWallet ? '可用赠送积分 ' + creditWallet.availableCredits : '积分尚未读取'}}</text>
-    <text wx:if="{{creditWallet}}" class="magic-info-text">冻结中 {{creditWallet.frozenCredits}} 积分</text>
+    <text class="panel-sub-title">{{creditWallet ? '可用 ' + creditWallet.availableCredits + ' ' + creditWallet.unitName : '余额尚未读取'}}</text>
+    <text wx:if="{{creditWallet}}" class="magic-info-text">待结算 {{creditWallet.frozenCredits}} {{creditWallet.unitName}}</text>
     <text wx:if="{{walletError}}" class="magic-info-text">{{walletError}}</text>
-    <view class="magic-link-row" bindtap="onRefresh"><text class="magic-link-text">{{creditLoading ? '读取中…' : '刷新积分'}}</text><text class="magic-link-arrow">›</text></view>
+    <view class="magic-link-row" bindtap="onRefresh"><text class="magic-link-text">{{creditLoading ? '读取中…' : '刷新余额'}}</text><text class="magic-link-arrow">›</text></view>
   </block>
   <text wx:else class="panel-sub-title">原有 AI 次数 {{magicCount}} 次</text>
   <view class="magic-info-box">
     <text class="magic-info-icon">ℹ</text>
-    <text class="magic-info-text">AI 体验使用赠送积分，按生成页报价确认。原有次数与积分分别记录，不自动兑换；支付暂未开放。</text>
+    <text wx:if="{{creditWallet.billingMode==='AI_PASS'}}" class="magic-info-text">生成参考图预占 1 次，成功后结算，确认失败后解除预占。直接转图和手工修订不消耗 AI 次数。</text>
+    <text wx:else class="magic-info-text">生成用量以确认时的报价为准。原有次数与积分分别记录，不自动兑换。</text>
   </view>
   <view class="magic-link-list">
     <view class="magic-link-row" bindtap="onTask">
       <text class="magic-link-text">查看任务与原有奖励</text><text class="magic-link-arrow">›</text>
     </view>
     <view class="magic-link-row" bindtap="onVip">
-      <text class="magic-link-text">查看积分余额与套餐草案</text><text class="magic-link-arrow">›</text>
+      <text class="magic-link-text">{{creditWallet.billingMode==='AI_PASS' ? '查看次数与订单' : '查看余额与套餐说明'}}</text><text class="magic-link-arrow">›</text>
     </view>
   </view>
   <view class="sheet-close-btn" bindtap="onClose">关闭</view>

@@ -52,7 +52,7 @@ function fixture(options = {}) {
     'utils/ai-export-label.js', 'utils/ai-export-png.js',
     'utils/draw-box-save.js', 'utils/draw-box-receipt.js', 'utils/pattern-canvas.js', 'utils/save-protocol.js', 'utils/save-protocol-storage.js', 'utils/trusted-box-save.js', 'utils/stable-pattern.js',
     'utils/pattern-edit-guard.js', 'utils/focus-progress-recovery.js', 'pages/draw/module/pixelStore.js',
-    'utils/workbench-direct.js', 'utils/crop-gesture.js', 'mixins/preview-gesture.js',
+    'utils/workbench-direct.js', 'utils/workbench-entry.js', 'utils/crop-gesture.js', 'mixins/preview-gesture.js',
     'mixins/temp-beta-generating.js', 'mixins/temp-beta-generate.js', 'utils/beta-crop-source.js', 'utils/ai-pass-submission.js',
   ]);
   const stubs = {

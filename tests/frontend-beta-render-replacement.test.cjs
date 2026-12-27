@@ -91,3 +91,37 @@ test('a reply explicitly identifying another task clears cached artwork and its 
   assert.equal(page.data.resultImageUrl, '');
   assert.match(page.data.betaError, /任务与当前图纸不符/);
 });
+
+test('the verified saved version resumes without creating another box and survives a stale lookup', async () => {
+  const f = fixture(), page = f.tempBetaResult();
+  const hash = 'b'.repeat(64), id = '9007199254741011';
+  const cell = { id: 'A1', r: 250, g: 240, b: 220 };
+  const task = { taskId: page.data.taskId, status: 'SUCCESS', resultKind: 'AI_DESIGN_PREVIEW',
+    patternStatus: 'PATTERN_READY', patternReady: false, experiencePatternReady: true, patternKind: 'EXPERIENCE_PATTERN',
+    experiencePattern: { patternKind: 'EXPERIENCE_PATTERN', width: 2, height: 1,
+      mappedPixelData: [[cell, cell]], gridSha256: hash } };
+  page.renderFromMappedData = async () => {
+    page.setData({ resultImageUrl: 'wxfile://effect', colorNumberImageUrl: 'wxfile://codes' });
+    return true;
+  };
+  async function read(savedPattern, between) {
+    const work = page.loadBetaResult();
+    await flush();
+    if (between) between();
+    f.respond('/ai/task/' + task.taskId, { ...task, savedPattern });
+    await work;
+  }
+  page.clearBetaImages();
+  await read({ gridSha256: 'a'.repeat(64), boxId: id });
+  assert.ok(!page.data.boxId);
+  await read({ gridSha256: hash, boxId: id, name: 'saved' });
+  assert.equal(page.data.boxId, id);
+  assert.equal(page.data.name, 'saved');
+  assert.equal(page.data.canEnterFocusMode, true);
+  await read({ gridSha256: hash }, () => page.setData({ boxId: '77', name: 'new' }));
+  assert.equal(page.data.boxId, '77');
+  await read({ gridSha256: hash });
+  assert.equal(page.data.boxId, null);
+  assert.equal(page.data.isSaved, false);
+  assert.equal(f.state.requests.filter(r => r.method === 'POST').length, 0);
+});

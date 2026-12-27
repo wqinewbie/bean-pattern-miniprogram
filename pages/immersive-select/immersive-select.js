@@ -3,6 +3,14 @@ const request = require('../../utils/request');
 const storage = require('../../utils/storage');
 const loginTrigger = require('../../utils/login-trigger');
 const navigation = require('../../utils/flow-navigation');
+const entry = require('../../utils/workbench-entry');
+function openMaker(mode) {
+  const cancel = entry.queue({ mode });
+  navigation.open('/pages/convert/convert', { fail: () => {
+    cancel();
+    wx.showToast({ title: '暂时无法打开制作，请重试', icon: 'none' });
+  } });
+}
 const { safeUrl } = require('../../utils/flow-library');
 const { API_BASE_URL, TOOLS_ONLY_RELEASE } = require('../../utils/config');
 const session = () => storage.get(storage.KEYS.SESSION_ID, '');
@@ -69,10 +77,10 @@ Page({
     navigation.open('/pages/focus-mode/focus-mode?boxId=' + encodeURIComponent(id));
   },
   onBack() { wx.navigateBack({ fail: () => navigation.open('/pages/my-patterns/my-patterns') }); },
-  onGoConvert() { navigation.open('/pages/convert/convert'); },
+  onGoConvert() { openMaker('direct'); },
   onGoAI() {
     if (this.data.toolsOnlyRelease) { wx.showToast({ title: 'AI 生成尚未开放，请先使用图片转图纸', icon: 'none' }); return; }
-    navigation.open('/pages/ai-generate/ai-generate');
+    openMaker('ai');
   },
   onGoDraw() { navigation.open('/pages/draw/draw'); }
 });

@@ -143,3 +143,27 @@ test('draft opens the real board; saved entry opens its snapshot and focus filte
   page.data.filter = 'focus'; page.onItemTap({ currentTarget: { dataset: { key: 'BOX:5' } } });
   assert.deepEqual(state.routes, ['/pages/draw/draw?draftId=8', '/pages/preview/preview?boxId=5', '/pages/focus-mode/focus-mode?boxId=5']);
 });
+
+test('an AI revision remains a separate drawing and never inherits or hides the original charge', () => {
+  const task = { taskId: 'rc-task', status: 'SUCCESS', billingMode: 'AI_PASS',
+    creditStatus: 'CAPTURED', chargedCredits: 1, quotedCredits: 1 };
+  const original = { id: 9, historyId: 6, sourceTaskId: task.taskId,
+    resultKind: 'AI_DESIGN_PREVIEW', experiencePatternReady: true };
+  const history = { id: 6, taskId: task.taskId, resultKind: 'AI_DESIGN_PREVIEW' };
+  for (const fields of [{ manualRevision: true }, { draftId: 14 }]) {
+    const edit = { ...original, historyId: undefined, id: 11, ...fields };
+    for (const boxes of [[original, edit], [edit, original], [edit]]) {
+      const rows = lib.merge({ TASK: [task], BOX: boxes, HISTORY: [history] });
+      assert.equal(rows.length, 2);
+      const saved = rows.find(r => r.key === 'BOX:11');
+      assert.deepEqual(saved.aliases, ['BOX:11']);
+      assert.equal(saved.status, '手工修订');
+      assert.equal(saved.taskId, task.taskId);
+      assert.equal(saved.creditLabel, '修订未额外扣次');
+      const source = rows.find(r => r !== saved);
+      assert.equal(source.key, boxes.length === 1 ? 'TASK:rc-task' : 'BOX:9');
+      assert.ok(source.aliases.includes('TASK:rc-task'));
+      assert.match(source.creditLabel, /实际消耗 1 次/);
+    }
+  }
+});

@@ -7,7 +7,7 @@ const session = () => storage.get(storage.KEYS.SESSION_ID, '');
 module.exports = function withTempBeta(page) {
   return Object.assign({}, page, {
     data: Object.assign({}, page.data, {
-      tempAiBeta: true, stopped: false,
+      tempAiBeta: true, stopped: false, paidTask: false, settlementReviewRequired: false,
       aiPreviewStatus: beta.AI_PREVIEW_PENDING, aiPreviewStatusLabel: '等待生成',
       patternStatus: '', patternStatusLabel: '',
       statusText: '任务已提交，正在等待生成 AI 参考图', betaError: '', styleName: '', creditLabel: ''
@@ -42,7 +42,7 @@ module.exports = function withTempBeta(page) {
     _invalidateBetaTask() {
       this._betaReviewRequired = false;
       this.stopBetaPolling('任务不可用，请登录后从生成历史进入');
-      this.setData({ taskId: '', styleName: '', creditLabel: '', creditStatus: '', betaError: '',
+      this.setData({ taskId: '', styleName: '', creditLabel: '', creditStatus: '', betaError: '', paidTask: false, settlementReviewRequired: false,
         aiPreviewStatus: '', aiPreviewStatusLabel: '暂不可用', patternStatus: '', patternStatusLabel: '' });
     },
     stopBetaPolling(message) {
@@ -67,6 +67,8 @@ module.exports = function withTempBeta(page) {
         this._betaReviewRequired = credits.isSettlementReviewRequired(task);
         this.setData(Object.assign(credits.taskCreditSummary(task), {
           aiPreviewStatus,
+          paidTask: task.billingMode === credits.PAID_PASS,
+          settlementReviewRequired: this._betaReviewRequired,
           aiPreviewStatusLabel: aiPreviewStatus === beta.AI_PREVIEW_PENDING ? '等待生成'
             : (aiPreviewStatus === beta.AI_PREVIEW_GENERATING ? '正在生成'
               : (aiPreviewStatus === beta.AI_PREVIEW_READY ? '已生成' : '生成失败')),
@@ -94,7 +96,7 @@ module.exports = function withTempBeta(page) {
         if (aiPreviewStatus === beta.AI_PREVIEW_FAILED) {
           const summary = credits.taskCreditSummary(task);
           this.stopBetaPolling(task.billingMode === 'BONUS_CREDITS' || task.billingMode === credits.PAID_PASS
-            ? ('本次未生成成功。' + (summary.creditLabel || '结算待确认，请刷新历史和余额'))
+            ? (summary.creditLabel ? '本次没有生成参考图。' : '结算待确认，请刷新历史和余额。')
             : '本次未生成成功；请刷新余额确认体验次数。');
           this.setData({ betaError: task.billingMode === credits.PAID_PASS
             ? '可用次数请在“次数与订单”查看。'
@@ -126,6 +128,18 @@ module.exports = function withTempBeta(page) {
       this._betaStartedAt = Date.now();
       this.setData({ stopped: false, betaError: '', statusText: '正在刷新当前任务，不会重新提交生成。' });
       return this.pollBetaTask(++this._betaEpoch);
+    },
+    onViewPassOrders() {
+      if (!this._betaAlive || !this._betaVisible || !this.data.paidTask || !this.data.stopped
+          || !session() || session() !== this._betaOwner || this._openingOrders) return;
+      const epoch = this._betaEpoch;
+      this._openingOrders = true;
+      wx.navigateTo({ url: '/pages/vip/vip?tab=credits',
+        fail: () => {
+          if (this._betaPollCurrent(epoch)) this.setData({ betaError: '无法打开次数与订单，请稍后重试。' });
+        },
+        complete: () => { this._openingOrders = false; }
+      });
     },
     onGoHistory() {
       if (!this._betaAlive || !this._betaVisible) return;

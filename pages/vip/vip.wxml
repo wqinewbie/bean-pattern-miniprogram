@@ -1,20 +1,20 @@
 <view class="vip-page">
-  <page-nav-bar title="我的积分" bind:back="onBack" />
+  <page-nav-bar title="{{creditWallet.billingMode==='AI_PASS' ? '次数与订单' : (creditWallet ? '我的积分' : '余额与订单')}}" bind:back="onBack" />
   <view class="nav-tabs">
-    <view class="nav-tab {{vipTab==='credits'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="credits" role="tab" aria-selected="{{vipTab==='credits'}}">积分余额</view>
-    <view class="nav-tab {{vipTab==='orders'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="orders" role="tab" aria-selected="{{vipTab==='orders'}}">订单记录</view>
+    <view class="nav-tab {{vipTab==='credits'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="credits" role="tab" aria-selected="{{vipTab==='credits'}}">{{creditWallet.billingMode==='AI_PASS' ? 'AI 生成次数' : (creditWallet ? '积分余额' : '余额')}}</view>
+    <view class="nav-tab {{vipTab==='orders'?'nav-tab--active':''}}" bindtap="onSwitchTab" data-tab="orders" role="tab" aria-selected="{{vipTab==='orders'}}">{{creditWallet.billingMode==='AI_PASS' ? '历史订单' : '订单记录'}}</view>
   </view>
   <scroll-view scroll-y class="scroll-body" bindscrolltolower="onOrdersScrollToLower">
     <view wx:if="{{vipTab==='credits'}}" class="tab-content">
       <view wx:if="{{creditWallet.billingMode!=='AI_PASS'}}" class="credit-wallet-card">
-        <text class="credit-card-title">我的积分</text>
+        <text class="credit-card-title">{{creditWallet ? '我的积分' : 'AI 余额'}}</text>
         <block wx:if="{{creditWallet}}">
           <text class="credit-balance">{{creditWallet.availableCredits}} <text class="credit-unit">可用{{creditWallet.unitName}}</text></text>
           <text class="credit-detail">冻结中 {{creditWallet.frozenCredits}} {{creditWallet.unitName}}</text>
         </block>
         <text wx:else class="credit-detail">余额尚未读取</text>
         <text wx:if="{{walletError}}" class="credit-error">{{walletError}}</text>
-        <text class="credit-detail">当前积分余额包含赠送积分。</text>
+        <text wx:if="{{creditWallet}}" class="credit-detail">当前积分余额包含赠送积分。</text>
       </view>
       <view wx:if="{{creditWallet.billingMode==='AI_PASS' || aiPassPack || aiPassOrders.length || aiPassMessage}}" class="credit-note">
         <text class="credit-card-title">AI 生成次数</text>
@@ -39,17 +39,17 @@
         <button wx:if="{{aiPassHasMore}}" class="credit-refresh" bindtap="onAiPassMore" disabled="{{aiPassLoading || aiPassBusy}}">更多订单</button>
         <button wx:elif="{{aiPassMessage && !aiPassOrders.length}}" class="credit-refresh" bindtap="onAiPassReload" disabled="{{aiPassLoading || aiPassBusy}}">刷新 AI 次数订单</button>
       </view>
-      <view wx:if="{{creditWallet.billingMode!=='AI_PASS'}}" class="credit-note">
+      <view wx:if="{{creditWallet && creditWallet.billingMode!=='AI_PASS'}}" class="credit-note">
         <text class="credit-card-title">积分怎样使用</text>
         <text class="credit-detail">选择风格后先查看本次积分，确认生成才冻结；AI 参考图成功后结算，生成失败则释放冻结积分。</text>
         <text class="credit-detail">充值暂未开放；以下套餐与价格仅供参考，以上线时为准。</text>
         <text wx:if="{{creditsPerYuan}}" class="credit-detail">参考兑换比例：1 元 = {{creditsPerYuan}} {{creditUnitName}}。实际到账以订单详情为准。</text>
       </view>
-      <button class="credit-refresh" bindtap="loadCreditCenter" loading="{{creditLoading}}" disabled="{{creditLoading}}">{{creditWallet.billingMode==='AI_PASS' ? '刷新生成次数' : '刷新积分余额'}}</button>
-      <text wx:if="{{creditError}}" class="credit-error">{{creditError}}</text>
-      <button wx:if="{{!loggedIn}}" class="bp-primary" bindtap="onAccountLogin">登录后查看积分</button>
-      <button wx:if="{{creditWallet.billingMode!=='AI_PASS'}}" class="catalog-toggle" bindtap="onToggleCatalog">{{showCatalog ? '收起套餐参考信息' : '查看套餐参考信息（暂未开放）'}}</button>
-      <block wx:if="{{showCatalog}}"><view class="credit-package" wx:for="{{creditPackages}}" wx:key="packageCode">
+      <button id="wallet-refresh" class="credit-refresh" bindtap="loadCreditCenter" loading="{{creditLoading}}" disabled="{{creditLoading}}">{{creditWallet.billingMode==='AI_PASS' ? '刷新生成次数' : '刷新余额'}}</button>
+      <text wx:if="{{creditError && creditWallet && creditWallet.billingMode!=='AI_PASS'}}" class="credit-error">{{creditError}}</text>
+      <button wx:if="{{!loggedIn}}" class="bp-primary" bindtap="onAccountLogin">登录后查看余额</button>
+      <button wx:if="{{creditWallet && creditWallet.billingMode!=='AI_PASS'}}" class="catalog-toggle" bindtap="onToggleCatalog">{{showCatalog ? '收起套餐参考信息' : '查看套餐参考信息（暂未开放）'}}</button>
+      <block wx:if="{{showCatalog && creditWallet && creditWallet.billingMode!=='AI_PASS'}}"><view class="credit-package" wx:for="{{creditPackages}}" wx:key="packageCode">
         <view><text class="credit-card-title">{{item.name}}</text><text class="credit-detail">{{item.credits}} {{creditUnitName}}</text></view>
         <view class="credit-package-price"><text>¥{{item.priceLabel}}</text><text class="credit-detail">套餐草案</text></view>
       </view>
@@ -59,7 +59,7 @@
       </view>
     </view>
     <view wx:if="{{vipTab==='orders'}}" class="tab-content">
-      <view class="orders-tip"><text class="orders-tip-text">此处展示历史会员和套餐订单。AI 生成次数订单可在「积分余额」查看。</text></view>
+      <view class="orders-tip"><text class="orders-tip-text">{{creditWallet.billingMode==='AI_PASS' ? '此处展示历史会员和套餐订单。购买 AI 次数的记录请在「AI 生成次数」查看。' : '此处展示历史会员和套餐订单。'}}</text></view>
       <button class="credit-refresh" bindtap="onRefreshOrders" loading="{{ordersLoading}}" disabled="{{ordersLoading}}">刷新订单</button>
       <text wx:if="{{ordersError}}" class="credit-error">{{ordersError}}</text>
       <view class="orders-list">

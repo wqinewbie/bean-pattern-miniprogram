@@ -142,6 +142,9 @@ Page({
     const urls = {};
     for (const row of visible) {
       const previous = previousRows[row.key];
+      if (previous && previous.coverFailureEpoch === this._epoch && previous.coverUrl === row.coverUrl) {
+        row.coverFailureEpoch = this._epoch;
+      }
       const url = this._thumbnailUrls[row.key];
       if (!previous || (!url && !previous.thumbnailFailures)
           || JSON.stringify(previous.grid) !== JSON.stringify(row.grid)) continue;
@@ -171,6 +174,7 @@ Page({
         if (full && this.data.thumbnailPixels && full.thumbnailSize
             && full.thumbnailSize !== thumbnailSize(full, this.data.thumbnailPixels)) delete this._thumbnailUrls[row.key];
         return Object.assign({}, row, { thumbnailUrl: this._thumbnailUrls[row.key] || '',
+          coverFailed: !!(full && !full.hasGrid && full.coverUrl && full.coverFailureEpoch === this._epoch),
           thumbnailEpoch: this._epoch, thumbnailVersion: full && full.thumbnailVersion || 0 });
       });
     this.setData({ filteredPatterns }, () => this.renderThumbnails());
@@ -257,6 +261,14 @@ Page({
     if (!full || !this.current(this._owner, Number(epoch)) || !src || this._thumbnailUrls[key] !== src
         || (full.thumbnailVersion || 0) !== Number(version)) return null;
     return full;
+  },
+  onCoverError(e) {
+    const { key, src, epoch } = e.currentTarget.dataset;
+    const full = this._rows[key];
+    if (!full || !src || full.coverUrl !== src || full.hasGrid || full.coverFailureEpoch === this._epoch
+        || !this.current(this._owner, Number(epoch))) return;
+    full.coverFailureEpoch = this._epoch;
+    this.applyFilter();
   },
   onThumbnailLoad(e) {
     const full = this.currentThumbnail(e);

@@ -45,7 +45,7 @@
     <text wx:if="{{displayingPreviousPattern}}" class="beta-copy">当前预览为上一版图纸。</text>
     <text class="flow-notice">AI 生成体验版，结果仅供参考，可能与原图存在差异。</text>
     <view wx:if="{{experiencePatternReady && resultImageUrl && colorNumberImageUrl && !displayingPreviousPattern}}" class="flow-small-actions">
-      <text bindtap="onEnterEditMode">编辑图纸</text>
+      <text id="ai-result-edit" bindtap="onEnterEditMode">编辑图纸</text>
       <text id="ai-result-rename" wx:if="{{boxId}}" bindtap="onRenameFlowPattern">重命名</text>
     </view>
     <view wx:if="{{boxId && experiencePatternReady && resultImageUrl && colorNumberImageUrl}}" class="flow-saved-location" bindtap="onManageFlowPatterns">✓ 已保存到我的图纸 · 点击查看</view>
@@ -79,10 +79,10 @@
       <view class="beta-row"><button wx:for="{{[1,2,3,4,5]}}" wx:key="*this" class="beta-button beta-choice beta-rating {{feedbackRating === item ? 'beta-selected' : ''}}" data-rating="{{item}}" bindtap="onFeedbackRating">{{item}} 分</button></view>
       <textarea class="beta-textarea" placeholder="可选：哪里需要改进？请勿填写个人敏感信息" maxlength="500" value="{{feedbackComment}}" disabled="{{feedbackSending}}" bindinput="onFeedbackComment" />
       <text wx:if="{{feedbackError}}" class="beta-error">{{feedbackError}}</text>
-      <button class="beta-button" loading="{{feedbackSending}}" disabled="{{feedbackSending || feedbackSent}}" bindtap="onSendBetaFeedback">{{feedbackSent ? '反馈已保存，谢谢' : '提交反馈'}}</button>
+      <button id="ai-feedback-submit" class="beta-button" loading="{{feedbackSending}}" disabled="{{feedbackSending || feedbackSent}}" bindtap="onSendBetaFeedback">{{feedbackSent ? '反馈已保存，谢谢' : '提交反馈'}}</button>
     </view>
   </view>
-  <button class="beta-button" bindtap="onBetaHistory">返回我的图纸</button>
+  <button id="ai-result-library" class="beta-button" bindtap="onBetaHistory">返回我的图纸</button>
   <view class="bottom-actions" wx:if="{{experiencePatternReady && resultImageUrl && colorNumberImageUrl && !displayingPreviousPattern}}">
     <view class="flow-fixed-actions">
       <button class="flow-secondary-button" bindtap="onOpenSaveImages">保存到相册</button>

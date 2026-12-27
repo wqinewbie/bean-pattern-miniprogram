@@ -28,10 +28,10 @@ function normalizeCatalog(data) {
 }
 
 function normalizeWallet(data) {
-  if (!data) throw new Error('积分余额暂未读取，请刷新');
+  if (!data) throw new Error('余额暂未读取，请刷新');
   const availableCredits = integer(data.availableCredits), frozenCredits = integer(data.frozenCredits);
-  if (availableCredits === null || frozenCredits === null) throw new Error('积分余额暂未读取，请刷新');
-  return Object.assign({}, data, { availableCredits, frozenCredits, unitName: data.unitName || '积分' });
+  if (availableCredits === null || frozenCredits === null) throw new Error('余额暂未读取，请刷新');
+  return Object.assign({}, data, { availableCredits, frozenCredits, unitName: data.billingMode === PAID_PASS ? '次' : data.unitName || '积分' });
 }
 
 function normalizeQuote(data, styleKey, expectedMode = BONUS) {

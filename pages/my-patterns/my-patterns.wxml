@@ -33,7 +33,8 @@
             <canvas id="thumb_{{item.canvasId}}" class="library-render-canvas" type="2d" />
             <text class="library-placeholder">打开查看</text>
           </block>
-          <image wx:elif="{{item.coverUrl}}" src="{{item.coverUrl}}" class="library-image" mode="aspectFit" lazy-load="true" />
+          <image wx:elif="{{item.coverUrl && !item.coverFailed}}" src="{{item.coverUrl}}" data-key="{{item.key}}" data-src="{{item.coverUrl}}" data-epoch="{{item.thumbnailEpoch}}" binderror="onCoverError" class="library-image" mode="aspectFit" lazy-load="true" />
+          <text wx:elif="{{item.coverFailed}}" class="library-placeholder">封面未加载，点开查看</text>
           <text wx:else class="library-placeholder">{{item.reviewRequired ? '结果待核对' : item.running ? '生成中…' : item.kind === 'DRAFT' ? '画板' : '打开查看'}}</text>
           <text wx:if="{{item.favorite}}" class="library-star">★</text>
           <text wx:if="{{item.coverIsReference}}" class="library-reference">AI 参考图</text>

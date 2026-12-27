@@ -125,3 +125,19 @@ test('both routes allow another attempt after a synchronous platform failure', (
     assert.equal(requests.length, 1);
   }
 });
+
+test('explicit maker routes are one-shot, account-bound and immune to a stale navigation failure', () => {
+  const f = fixture();
+  const entry = f.load('utils/workbench-entry.js');
+  const oldFail = entry.queue({ mode: 'ai' });
+  entry.queue({ mode: 'direct' });
+  oldFail();
+  assert.equal(entry.consume().mode, 'direct');
+  assert.equal(entry.consume(), null);
+  const currentFail = entry.queue({ mode: 'direct' });
+  currentFail();
+  assert.equal(entry.consume(), null);
+  entry.queue({ mode: 'ai' });
+  f.values.set('sessionId', 'SYNTHETIC_OWNER_B');
+  assert.equal(entry.consume(), null);
+});

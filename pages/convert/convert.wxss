@@ -6,6 +6,7 @@
 
 /* One responsive workbench. The bottom action sits above the actual custom tab. */
 .flow-generate { box-sizing: border-box; min-height: 100vh; padding: 24px 20px calc(174px + env(safe-area-inset-bottom)); }
+.flow-generate.flow-with-notice { padding-bottom: calc(236px + env(safe-area-inset-bottom)); }
 .flow-generate .beta-title { font-size: 24px; line-height: 1.35; }
 .flow-generate .beta-heading { font-size: 17px; line-height: 1.5; }
 .flow-generate .beta-small { display: block; color: #756359; font-size: 12px; line-height: 1.65; }

@@ -861,6 +861,7 @@
 
 /* Lightweight creation flow; keep the established cream, warm brown and AI purple. */
 .flow-generate { background: #FFF9ED; color: #5D4037; padding: 32rpx 32rpx calc(180rpx + env(safe-area-inset-bottom)); }
+.flow-generate.flow-with-notice { padding-bottom: calc(310rpx + env(safe-area-inset-bottom)); }
 .flow-generate .beta-title { margin: 0; font-size: 42rpx; font-weight: 800; }
 .flow-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
 .flow-generate .beta-heading { margin: 0; font-size: 29rpx; font-weight: 800; }
@@ -900,8 +901,12 @@
 .flow-processing-details { margin-top: 16rpx; padding: 20rpx; border-radius: 24rpx; background: #FFFFFF; text-align: left; }
 .flow-processing-details .flow-text-action { display: block; margin-top: 16rpx; }
 .flow-recovery { padding: 12rpx 8rpx 24rpx; }
+.flow-available { font-weight: 600; color: #734113; white-space: nowrap; }
+.flow-use-notice { display: block; line-height: 1.45; margin-bottom: 12rpx; text-align: left; }
 .flow-primary-bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 20rpx 32rpx calc(20rpx + env(safe-area-inset-bottom)); background: #FFF9ED; border-top: 2rpx solid #FFE8B7; z-index: 40; }
 .flow-generate .beta-button-primary { display: block; box-sizing: border-box; width: 100%; margin: 0; padding: 24rpx 12rpx; border-radius: 999rpx; line-height: 1.4; font-size: 30rpx; font-weight: 800; color: #5D4037; background: linear-gradient(135deg, #FFD54F 0%, #FF9800 100%); box-shadow: 0 6rpx 0 #E5A136; }
 .flow-generate button[disabled] { opacity: .5; }
 .flow-generate .beta-button-primary[disabled] { opacity: 1; color: #795548; background: #EFE6D7; box-shadow: none; }
 .adjust-modal--beta .adjust-confirm-btn { color: #5D4037; background: linear-gradient(135deg, #FFD54F, #FF9800); border-bottom-color: #E5A136; box-shadow: 0 8px 20px rgba(255,152,0,.15); }
+
+.flow-available-link { color: #6c376d; padding: 6rpx 8rpx; text-decoration: underline; }

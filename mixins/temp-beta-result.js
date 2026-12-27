@@ -115,6 +115,7 @@ module.exports = function withTempBeta(page) {
       if (!this._betaVisible || !session() || session() !== this._betaOwner) return;
       if (!this.data.taskId) { this.setData({ betaError: '任务编号缺失' }); return; }
       const taskId = this.data.taskId;
+      const beforeRead = { id: this.data.boxId, name: this.data.name, busy: this._flowBusy || this._flowRenaming };
       const epoch = (this._resultEpoch || 0) + 1;
       this._resultEpoch = epoch;
       this.setData({ isGenerating: true, betaError: '', patternPollingPaused: false });
@@ -266,6 +267,26 @@ module.exports = function withTempBeta(page) {
             else this.setData({ betaError: replacingDisplayed
               ? '新图纸显示失败，请点“重试显示”打开新版。'
               : '图纸图片渲染失败，请重试显示。重试使用已有结果，生成用量不变。' });
+          }
+          // Resume only the exact server-verified original. A refresh that raced a
+          // newer local save or rename must not undo that successful action.
+          const saved = task.savedPattern;
+          if (saved && !beforeRead.busy && !this._flowBusy && !this._flowRenaming
+              && (replacingDisplayed || (beforeRead.id === this.data.boxId && beforeRead.name === this.data.name))
+              && !this.data.displayingPreviousPattern && patternKey === this._betaRenderedPattern
+              && saved.gridSha256 && saved.gridSha256 === this._betaGridSha256
+              && this.data.resultImageUrl && this.data.colorNumberImageUrl) {
+            const id = wireId(saved.boxId);
+            if (id || !Object.prototype.hasOwnProperty.call(saved, 'boxId')) {
+              const name = id && typeof saved.name === 'string' ? saved.name : '';
+              const changed = String(this.data.boxId || '') !== (id || '');
+              if (changed) {
+                this._flowRenameContext = null;
+                this._flowDefaultName = '';
+              }
+              this.setData({ boxId: id, name, patternName: name, isSaved: !!id, canEnterFocusMode: !!id,
+                ...(changed ? { showFlowRename: false, flowSaveError: '' } : {}) });
+            }
           }
           this.setData({ isGenerating: false });
         } else {
@@ -449,8 +470,14 @@ module.exports = function withTempBeta(page) {
       if (this.data.toolsOnlyRelease) { this.setData({ betaError: 'AI 生成尚未开放，请使用直接转图或空白画板。' }); return; }
       if (session() !== this._betaOwner || !this.data.aiImageUrl) return;
       const app = getApp();
-      app.globalData.tempBetaRetry = { owner: this._betaOwner, taskId: this.data.taskId };
-      flowNavigation.open('/pages/ai-generate/ai-generate');
+      const retry = { owner: this._betaOwner, taskId: this.data.taskId };
+      app.globalData.tempBetaRetry = retry;
+      flowNavigation.open('/pages/convert/convert', { fail: () => {
+        if (app.globalData.tempBetaRetry !== retry) return;
+        delete app.globalData.tempBetaRetry;
+        if (!this._betaDestroyed && this._betaVisible && session() === retry.owner)
+          this.setData({ betaError: '无法打开制作页，请重试。' });
+      } });
     },
     onBetaHistory() { flowNavigation.open('/pages/my-patterns/my-patterns'); },
     onFeedbackRating(e) { if (!this.data.feedbackSending) this.setData({ feedbackRating: Number(e.currentTarget.dataset.rating), feedbackSent: false, feedbackError: '' }); },

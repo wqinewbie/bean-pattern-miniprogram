@@ -2050,3 +2050,24 @@ page {
   color: #6C4F2F;
   padding-bottom: 4px;
 }
+
+/* The hit area fits in the existing header and does not move the canvas. */
+.rim-action { padding: 8rpx 18rpx; font-size: 22rpx; line-height: 1.2; font-weight: 700; color: #823714; background: #ffefda; border-radius: 12rpx; }
+.rim-action:active { background: #f8d9ac; }
+.bead-count, .bead-code, .bead-code-large, .bead-code-expanded, .bead-code-compact { text-shadow: none; }
+
+/* Offer the same reversible edit without relying on a precise drag. */
+.color-replace-modal .modal-content { width: 630rpx; max-width: 92vw; max-height: 78vh; }
+.color-replace-modal .modal-body { flex: 0 1 auto; min-height: 0; }
+.color-replace-modal .used-colors-grid { flex: 0 1 auto; min-height: 100rpx; max-height: 38vh; box-sizing: border-box; padding: 0 24rpx 14rpx; }
+.replace-color-item .color-count, .replace-target .color-code { color: #634737; }
+.replace-target { padding: 20rpx 32rpx; background: #fff7ec; }
+.replace-source-title { padding: 18rpx 32rpx; font-size: 25rpx; }
+.replace-confirm-modal .modal-content-center { max-height: 82vh; overflow-y: auto; }
+.replace-confirm-modal .modal-body-center { flex-direction: row; align-items: center; gap: 10rpx; padding: 24rpx; }
+.replace-confirm-modal .replace-info { flex: 1; min-width: 0; }
+.replace-confirm-modal .color-display { flex-direction: column; align-items: center; padding: 14rpx 8rpx; gap: 8rpx; }
+.replace-confirm-modal .color-text { text-align: center; }
+.replace-confirm-modal .color-hex-text { color: #735649; }
+.replace-warning { padding: 0 32rpx 24rpx; font-size: 25rpx; color: #783a1e; line-height: 1.5; }
+.replace-confirm-modal .modal-btn.confirm { color: #fff; background: #91451f; }

@@ -37,7 +37,7 @@ async function loadWallet(page) {
     const wallet = credits.normalizeWallet(await request.get('/credits/wallet'));
     if (active()) page.setData({ creditWallet: wallet });
   } catch (_) {
-    if (active()) page.setData({ creditWallet: null, walletError: '积分暂未读取，请刷新' });
+    if (active()) page.setData({ creditWallet: null, walletError: '余额暂未读取，请刷新' });
   } finally {
     if (active()) page.setData({ creditLoading: false });
   }

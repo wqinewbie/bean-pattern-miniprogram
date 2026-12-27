@@ -121,6 +121,11 @@ function normalize(kind, raw, base) {
     cells = []; grid = [];
   }
   const ai = raw.resultKind === beta.RESULT_KIND || raw.aiStyle === beta.RESULT_KIND || kind === 'TASK';
+  // Saving a manual edit retains the source task for provenance only.
+  // Older snapshots entered through trusted draft save and carry a draftId.
+  const manualRevision = ai && kind === 'BOX' && (raw.manualRevision === true
+    || (raw.manualRevision == null && (raw.experiencePattern?.sizingMode === 'MANUAL_EDIT'
+      || (!!wireId(raw.draftId) && !historyId))));
   const aiState = ai ? beta.aiPreviewStatusOf(raw) : '';
   const running = ai && [beta.AI_PREVIEW_PENDING, beta.AI_PREVIEW_GENERATING].includes(aiState);
   const failed = ai && aiState === beta.AI_PREVIEW_FAILED;
@@ -149,7 +154,8 @@ function normalize(kind, raw, base) {
     : aiState === beta.AI_PREVIEW_FAILED ? '生成未完成'
       : compiling ? '正在制作图纸'
       : inProgress ? `已拼 ${Math.max(0, Math.min(100, Math.round(done / total * 100)))}%`
-        : ai ? (raw.experiencePatternReady ? 'AI 体验图纸' : 'AI 参考图') : '拼豆图纸';
+        : manualRevision ? '手工修订'
+          : ai ? (raw.experiencePatternReady ? 'AI 体验图纸' : 'AI 参考图') : '拼豆图纸';
   return {
     id: String(id), kind, key: kind + ':' + id,
     canvasId: kind.toLowerCase() + '_' + String(id).replace(/[^a-zA-Z0-9_-]/g, '_'),
@@ -162,9 +168,9 @@ function normalize(kind, raw, base) {
       && (summarySide(raw.gridSize) > 0 || mapped != null || !!raw.sourceUrl || raw.sourceType === 'DRAW'),
     boxId: kind === 'BOX' ? String(id) : linkedBoxId,
     favorite: raw.isFavorite === true || raw.isFavorite === 1,
-    inProgress, running, failed, reviewRequired, ai, status, width, height,
+    inProgress, running, failed, reviewRequired, ai, manualRevision, status, width, height,
     needsRefresh: kind === 'TASK' && !reviewRequired && (running || compiling || raw.patternResizeInProgress === true),
-    creditLabel: ai ? credits.taskCreditSummary(raw).creditLabel : '',
+    creditLabel: manualRevision ? '修订未额外扣次' : ai ? credits.taskCreditSummary(raw).creditLabel : '',
     dimensions: width && height ? width + ' × ' + height : '',
     time: String(orderValue(kind, raw) || ''), sortTime: sortTime(kind, raw),
     coverUrl: inconsistentBox ? '' : safeUrl(raw.coverUrl || (ai ? raw.aiImageUrl : raw.sourceUrl), base),
@@ -185,8 +191,14 @@ function boxRepresentsHistory(history, box) {
 function merge(sources, base) {
   const all = Object.entries(sources).flatMap(([kind, rows]) => rows.map(raw => normalize(kind, raw, base)).filter(Boolean));
   const taskCredits = new Map(all.filter(row => row.kind === 'TASK').map(row => [row.id, row.creditLabel]));
-  all.forEach(row => { if (row.ai && !row.creditLabel && row.taskId) row.creditLabel = taskCredits.get(row.taskId) || ''; });
-  const boxes = all.filter(r => r.kind === 'BOX');
+  all.forEach(row => {
+    if (!row.ai || !row.taskId || row.manualRevision) return;
+    if (!row.creditLabel) row.creditLabel = taskCredits.get(row.taskId) || '';
+    if (row.kind === 'BOX' && row.creditLabel) row.creditLabel = '来源任务' + row.creditLabel;
+  });
+  // A saved edit never replaces the original task when the original box
+  // is absent, later in pagination or was removed.
+  const boxes = all.filter(r => r.kind === 'BOX' && !r.manualRevision);
   const boxById = new Map(boxes.map(row => [row.id, row]));
   const boxByHistory = new Map(boxes.filter(row => row.historyId).map(row => [row.historyId, row]));
   const boxByTask = new Map(boxes.filter(row => row.taskId).map(row => [row.taskId, row]));

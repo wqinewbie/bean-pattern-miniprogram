@@ -301,7 +301,7 @@ module.exports = function withTempBeta(page) {
     updateProcessingInfo() {
       const source = this.data.styleCatalog && this.data.styleCatalog.enabled ? this.data.selectedStyle : this.data.availability;
       const provider = source && source.providerDisplayName || '';
-      // Legal recipient information belongs in optional privacy details, not the style tiles.
+      // The submission notice and the expanded policy use the same selected recipient.
       const recipient = /seedream|火山/i.test(provider) ? '火山引擎' : /retro/i.test(provider) ? 'Retro Diffusion' : provider;
       this.setData({ processingProvider: provider, processingRecipient: recipient, processingRegion: source && source.providerRegion || '', overseasRequired: !!(source && source.providerRegion === 'OVERSEAS') });
     },
@@ -356,7 +356,7 @@ module.exports = function withTempBeta(page) {
     },
     creditShortageMessage(required, wallet = this.data.creditWallet) {
       const paid = !!this.data.availability && this.data.availability.billingMode === credits.PAID_PASS;
-      if (paid) return '可用 AI 生成次数不足，请确认购买次数已到账后刷新余额。';
+      if (paid) return '可用 AI 生成次数不足。如已购买，请刷新余额或查看订单。';
       const available = wallet && wallet.availableCredits;
       const known = credits.integer(available);
       const need = credits.integer(required);

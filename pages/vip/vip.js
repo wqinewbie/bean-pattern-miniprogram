@@ -105,9 +105,9 @@ Page({
     const results = await Promise.allSettled([vipApi.getCreditWallet(), vipApi.getCreditPackages()]);
     if (!this._creditVisible || owner !== this.creditOwner() || epoch !== this._creditEpoch) return;
     try {
-      if (results[0].status !== 'fulfilled') throw new Error('积分余额暂未读取，请刷新');
+      if (results[0].status !== 'fulfilled') throw new Error('余额暂未读取，请刷新');
       this.setData({ creditWallet: credits.normalizeWallet(results[0].value) });
-    } catch (_) { this.setData({ creditWallet: null, walletError: '积分余额暂未读取，请刷新' }); }
+    } catch (_) { this.setData({ creditWallet: null, walletError: '余额暂未读取，请刷新' }); }
     try {
       if (results[1].status !== 'fulfilled') throw new Error('积分套餐暂未读取，请刷新');
       const catalog = credits.normalizePackages(results[1].value);

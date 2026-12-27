@@ -146,7 +146,7 @@ Page(patternOp.withOwner({
     minCanvasScale: 0.5,
     maxCanvasScale: 6,
     // 标准架构：去掉 stageOffsetX/Y/Scale，锁定模式通过同步变量实现
-    showColorReplaceModal: false,
+    showColorReplaceModal: false, replaceOptions: [], replaceCount: 0,
     replaceTargetColor: '',
     // 拖动色块替换
     isDraggingColor: false,
@@ -1589,6 +1589,7 @@ Page(patternOp.withOwner({
   },
 
   onHide() {
+    this._rimDialog = null;
     this._clearColorDrag();
     this._drawCanvasRetry = null;
     if (this.data.drawCanvasRetrying) this.setData({ drawCanvasRetrying: false });
@@ -4382,6 +4383,67 @@ Page(patternOp.withOwner({
     return this._pixelStore.getColorUsageMap().get(normalized) || 0;
   },
 
+  _canEditPalette() {
+    return this.data.activeLayer === 'canvas' && !this.data.editBlocked && !this.data.patternAccountInvalid
+      && !this.data.loading && !this.data.drawSessionExpired && !this.data.drawLoginVisible
+      && !this._isDrawing && !this._pendingFullState && !this._flowBoardSaveBusy && !this._drawSaveIntent
+      && this._patternVisible !== false && patternOp.current(this);
+  },
+
+  onRemoveRim() {
+    const canEdit = () => this._canEditPalette() && !this.data.showColorReplaceModal && !this.data.showReplaceModal;
+    if (!canEdit() || this._rimDialog) return;
+    const store = this._pixelStore;
+    if (!store) return;
+    const offsets = store.exteriorOffsets();
+    const byColor = new Map();
+    for (const offset of offsets) {
+      const hex = store.getPixelHexByOffset(offset);
+      byColor.set(hex, (byColor.get(hex) || 0) + 1);
+    }
+    const summary = Array.from(byColor, ([hex, count]) => this._getColorCode(hex) + ' ' + count + ' 颗').join('、');
+    let remaining = -offsets.length;
+    store.getColorUsageMap().forEach(count => { remaining += count; });
+    const signature = this._recoveryContentSignature();
+    if (!offsets.length || remaining <= 0 || !signature) return;
+    const context = this._captureDrawSaveContext();
+    const dialog = {};
+    this._rimDialog = dialog;
+    const close = () => { if (dialog === this._rimDialog) this._rimDialog = null; };
+    try {
+      wx.showModal({
+        title: '去掉外圈底色？',
+        content: '移除与外边缘上下左右相连的 ' + summary + '。剩余 ' + remaining
+          + ' 颗，封闭区域内的同色豆会保留。可撤销。',
+        confirmText: '去掉底色',
+        success: res => {
+          if (dialog !== this._rimDialog) return;
+          close();
+          if (!res.confirm || !canEdit() || !this._isDrawSaveContextCurrent(context)) return;
+          if (store !== this._pixelStore || signature !== this._recoveryContentSignature()) {
+            wx.showToast({ title: '画布已变化，请重新确认', icon: 'none' });
+            return;
+          }
+          this._saveState();
+          for (const offset of offsets) {
+            store.setPixelByOffset(offset, null);
+            if (store.labelOverrides) delete store.labelOverrides[offset];
+          }
+          this._commitState('removeRim');
+          this._rebuildColorStatsFromGrid();
+          this._drawFullGrid();
+          this._updateUsedColors();
+          this._updateHasPixels();
+          wx.showToast({ title: '已去底色，剩 ' + remaining + ' 颗', icon: 'none' });
+        },
+        complete: close
+      });
+    } catch (_) {
+      close();
+      wx.showToast({ title: '请重试，画布未更改', icon: 'none' });
+    }
+  },
+
   onClear() {
     if (this.data.activeLayer === 'background') {
       wx.showToast({ title: '背景图层不支持清空', icon: 'none' });
@@ -5404,7 +5466,8 @@ Page(patternOp.withOwner({
       count,
       code: this._getColorCode(hex)
     })).sort((a, b) => b.count - a.count);
-    this.setData({ hasUnmatchedColors: usedColors.some(item => isUnmatchedColorId(item.code)) });
+    this.setData({ hasUnmatchedColors: usedColors.some(item => isUnmatchedColorId(item.code)),
+      canRemoveRim: !!(this._pixelStore && this._pixelStore.rimColors()) });
 
     // 动态调整颜色栏高度
     const compactHeight = this._getCompactColorbarHeight(usedColors);
@@ -5712,9 +5775,10 @@ Page(patternOp.withOwner({
 
   _clearColorDrag() {
     this._colorDrag = null;
-    if (this.data.isDraggingColor || this.data.showReplaceModal) {
+    if (this.data.isDraggingColor || this.data.showReplaceModal || this.data.showColorReplaceModal) {
       this.setData({ isDraggingColor: false, disableColorScroll: false, draggingColor: '',
-        draggingColorCode: '', dragTargetColor: '', showReplaceModal: false });
+        draggingColorCode: '', dragTargetColor: '', showReplaceModal: false,
+        showColorReplaceModal: false, replaceOptions: [], replaceCount: 0 });
     }
   },
 
@@ -5727,8 +5791,7 @@ Page(patternOp.withOwner({
     const color = e.currentTarget.dataset.color;
     const touch = e.touches && e.touches[0];
     if (!color || !touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)
-        || this.data.showReplaceModal || this.data.editBlocked || this.data.patternAccountInvalid
-        || this._patternVisible === false || !patternOp.current(this)) return;
+        || this.data.showReplaceModal || this.data.showColorReplaceModal || this._rimDialog || !this._canEditPalette()) return;
     this._colorDrag = { context: this._captureDrawSaveContext(), touchId: touch.identifier, color };
     wx.vibrateShort({ type: 'medium' });
     const item = this._getColorItemByHex(color);
@@ -5778,8 +5841,7 @@ Page(patternOp.withOwner({
       if (!this._isColorDragCurrent(drag)) return;
       const item = this.data.usedColors.find(c => c.hex === color);
       if (!item || color === drag.color) { this._colorDrag = null; return; }
-      this.setData({ showReplaceModal: true, replaceSourceColor: color, replaceSourceCode: item.code || color,
-        replaceTargetColor: drag.color, replaceTargetCode: code });
+      this._askColorReplacement(drag, item, code);
     });
   },
 
@@ -5824,44 +5886,62 @@ Page(patternOp.withOwner({
     });
   },
 
-  onReplaceColor(e) {
-    const sourceColor = e.currentTarget.dataset.color;
-    const targetColor = this.data.replaceTargetColor;
-    
-    if (!sourceColor || !targetColor) return;
-    
-    this._saveState();
-    
-    this._ensurePixelStoreFromGrid();
-    const replaceCount = this._pixelStore ? this._pixelStore.replaceColor(sourceColor, targetColor) : 0;
-
-    if (replaceCount === 0) {
-      this._discardPendingState();
-      this.setData({ showColorReplaceModal: false });
-      wx.showToast({ title: '没有可替换的色块', icon: 'none' });
+  onChooseReplacement() {
+    if (!this._canEditPalette() || this._rimDialog || this.data.isDraggingColor
+        || this.data.showReplaceModal || this.data.showColorReplaceModal) return;
+    const color = this.data.currentColor;
+    const options = this.data.usedColors.filter(item => item.hex !== color)
+      .sort((a, b) => a.count - b.count);
+    if (!color || !options.length) {
+      wx.showToast({ title: '请先在下方色板选择新颜色', icon: 'none' });
       return;
     }
-    
-    this._rebuildColorStatsFromGrid();
-    this._drawFullGrid();
-    this._updateUsedColors();
-    this._commitState('replace');
-    
-    this.setData({ showColorReplaceModal: false });
-    wx.showToast({ title: `已替换${replaceCount}个色块`, icon: 'success' });
+    const signature = this._recoveryContentSignature();
+    if (!signature) return;
+    this._colorDrag = { context: this._captureDrawSaveContext(), color, signature, picker: true };
+    this.setData({ showColorReplaceModal: true, replaceOptions: options, replaceTargetColor: color,
+      replaceTargetCode: this._getColorCode(color) || color });
+  },
+
+  onReplaceColor(e) {
+    const drag = this._colorDrag;
+    if (!this.data.showColorReplaceModal || !drag || !drag.picker) return;
+    const item = this.data.replaceOptions.find(row => row.hex === e.currentTarget.dataset.color);
+    if (item) this._askColorReplacement(drag, item, this.data.replaceTargetCode);
+  },
+
+  _askColorReplacement(drag, item, code) {
+    if (drag !== this._colorDrag) return;
+    if (!this._isColorDragCurrent(drag) || !this._canEditPalette() || !item || item.hex === drag.color) {
+      this._clearColorDrag();
+      return;
+    }
+    const signature = this._recoveryContentSignature();
+    const count = this._pixelStore && this._pixelStore.getColorUsageMap().get(item.hex);
+    if (!signature || (drag.signature && signature !== drag.signature) || !count || count !== item.count) {
+      this._clearColorDrag();
+      wx.showToast({ title: '画布已变化，请重新选择颜色', icon: 'none' });
+      return;
+    }
+    drag.signature = signature;
+    drag.source = item.hex;
+    this.setData({ showColorReplaceModal: false, replaceOptions: [], showReplaceModal: true, replaceCount: count,
+      replaceSourceColor: item.hex, replaceSourceCode: item.code || item.hex,
+      replaceTargetColor: drag.color, replaceTargetCode: code || drag.color });
   },
 
   onCloseColorReplaceModal() {
-    this.setData({ showColorReplaceModal: false });
+    if (this.data.showColorReplaceModal) this._clearColorDrag();
   },
 
   onConfirmReplaceColor() {
-    const { replaceSourceColor, replaceTargetColor } = this.data;
-    const current = this.data.showReplaceModal && this._isColorDragCurrent(this._colorDrag);
+    const drag = this._colorDrag;
+    if (!this.data.showReplaceModal || !drag || !drag.source) return;
+    const current = this._isColorDragCurrent(drag) && this._canEditPalette()
+      && drag.signature && drag.signature === this._recoveryContentSignature();
     this._clearColorDrag();
-    if (current && replaceSourceColor && replaceTargetColor) {
-      this._replaceColorInCanvas(replaceSourceColor, replaceTargetColor);
-    }
+    if (current) this._replaceColorInCanvas(drag.source, drag.color);
+    else wx.showToast({ title: '画布已变化，请重新选择颜色', icon: 'none' });
   },
 
   onCancelReplaceColor() {

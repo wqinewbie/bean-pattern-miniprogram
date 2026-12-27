@@ -1,4 +1,5 @@
 <wxs module="gesture" src="./draw-gesture.wxs" />
+<wxs module="swatch" src="./bead-ink.wxs" />
 
 <view wx:if="{{patternAccountInvalid || editBlocked}}" class="draw-load-state">
   <text class="bp-title">{{patternAccountInvalid ? '登录状态已变化' : loading ? '正在打开草稿' : '画板内容未打开'}}</text>
@@ -146,7 +147,7 @@
       </view>
 
       <scroll-view class="tools-rail" scroll-y="true" enable-flex="true">
-        <view class="tool-icon {{showSettings?'active':''}}" bindtap="onToggleSettings">
+        <view class="tool-icon {{showSettings?'active':''}}" id="draw-settings" bindtap="onToggleSettings">
           <image class="icon" src="/assets/icons/draw-settings.svg" mode="aspectFit" />
           <text class="label">设置</text>
         </view>
@@ -162,7 +163,7 @@
           <text class="label">背景图</text>
         </view>
 
-        <view class="tool-icon {{locked?'active':''}} {{!backgroundImage?'disabled':''}}" bindtap="onToggleLock">
+        <view class="tool-icon {{locked?'active':''}} {{!backgroundImage?'disabled':''}}" id="draw-lock" bindtap="onToggleLock">
           <image class="icon" src="{{locked?'/assets/icons/draw-lock.svg':'/assets/icons/draw-unlock.svg'}}" mode="aspectFit" />
           <text class="label">锁定</text>
         </view>
@@ -194,28 +195,28 @@
         </view>
         <view class="tool-divider"></view>
 
-        <view class="tool-icon {{activeLayer=='background'?'disabled':''}}" bindtap="onClear">
+        <view class="tool-icon {{activeLayer=='background'?'disabled':''}}" id="draw-clear" bindtap="onClear">
           <image class="icon" src="/assets/icons/draw-trash.svg" mode="aspectFit" />
           <text class="label">清空</text>
         </view>
 
-        <view class="tool-icon {{!canUndo || activeLayer=='background'?'disabled':''}}" bindtap="onUndo">
+        <view id="draw-undo" class="tool-icon {{!canUndo || activeLayer=='background'?'disabled':''}}" bindtap="onUndo">
           <image class="icon" src="/assets/icons/draw-undo.svg" mode="aspectFit" />
           <text class="label">撤回</text>
         </view>
 
-        <view class="tool-icon {{!canRedo || activeLayer=='background'?'disabled':''}}" bindtap="onRedo">
+        <view id="draw-redo" class="tool-icon {{!canRedo || activeLayer=='background'?'disabled':''}}" bindtap="onRedo">
           <image class="icon" src="/assets/icons/draw-redo.svg" mode="aspectFit" />
           <text class="label">重做</text>
         </view>
         <view class="tool-divider"></view>
 
-        <view class="tool-icon {{symmetry && tool=='pen' && activeLayer=='canvas'?'active':''}} {{tool!='pen' || activeLayer=='background'?'disabled':''}}" bindtap="onToggleSymmetry">
+        <view class="tool-icon {{symmetry && tool=='pen' && activeLayer=='canvas'?'active':''}} {{tool!='pen' || activeLayer=='background'?'disabled':''}}" id="draw-symmetry" bindtap="onToggleSymmetry">
           <image class="icon" src="/assets/icons/draw-symmetry.svg" mode="aspectFit" />
           <text class="label">对称</text>
         </view>
 
-        <view class="tool-icon {{mirror?'active':''}} {{activeLayer=='canvas' && !hasPixels?'disabled':''}}" bindtap="onToggleMirror">
+        <view class="tool-icon {{mirror?'active':''}} {{activeLayer=='canvas' && !hasPixels?'disabled':''}}" id="draw-mirror" bindtap="onToggleMirror">
           <image class="icon" src="/assets/icons/draw-mirror.svg" mode="aspectFit" />
           <text class="label">镜像</text>
         </view>
@@ -224,7 +225,7 @@
 
     <view
       class="canvas-area"
-      style="left: 96rpx; bottom: {{colorbarHeight}}rpx; visibility: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'hidden' : 'visible'}}; pointer-events: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'auto'}};"
+      style="left: 96rpx; bottom: {{colorbarHeight}}rpx; visibility: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing || showColorReplaceModal || showReplaceModal || showColorModal ? 'hidden' : 'visible'}}; pointer-events: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing || showColorReplaceModal || showReplaceModal || showColorModal ? 'none' : 'auto'}};"
       bindtap="onCanvasAreaTap"
       data-tool="{{tool}}"
     >
@@ -255,7 +256,7 @@
             height="{{canvasAreaHeight || boardCanvasHeight}}"
             auto-init="{{true}}"
             class="board-canvas-layer board-canvas-pixel"
-            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; background: {{backgroundImage ? 'transparent' : '#FFFFFF'}}; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
+            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing || showColorReplaceModal || showReplaceModal || showColorModal ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; background: {{backgroundImage ? 'transparent' : '#FFFFFF'}}; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
             bind:ready="onCanvasReady"
             bind:error="onCanvasError"
           />
@@ -266,7 +267,7 @@
             height="{{canvasAreaHeight || boardCanvasHeight}}"
             auto-init="{{true}}"
             class="board-canvas-layer board-canvas-text"
-            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
+            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing || showColorReplaceModal || showReplaceModal || showColorModal ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px;"
             bind:ready="onCanvasReady"
             bind:error="onCanvasError"
           />
@@ -277,7 +278,7 @@
             height="{{canvasAreaHeight || boardCanvasHeight}}"
             auto-init="{{true}}"
             class="board-canvas-layer board-canvas-grid"
-            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px; opacity: {{isPinching ? 0 : 1}};"
+            style="display: {{showBoxSaveRecovery || drawSessionExpired || drawLoginVisible || showSettings || settingsClosing || showColorReplaceModal || showReplaceModal || showColorModal ? 'none' : 'block'}}; position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; width: {{canvasAreaWidth || boardCanvasWidth}}px; height: {{canvasAreaHeight || boardCanvasHeight}}px; opacity: {{isPinching ? 0 : 1}};"
             bind:ready="onCanvasReady"
             bind:error="onCanvasError"
           />
@@ -332,6 +333,8 @@
     >
       <view class="section-header">
         <text class="section-title">已使用颜色</text>
+        <view id="draw-replace" wx:if="{{usedColors.length && activeLayer==='canvas'}}" role="button" class="rim-action" catchtap="onChooseReplacement">批量换色</view>
+        <view id="remove-rim" wx:if="{{canRemoveRim && activeLayer==='canvas'}}" role="button" class="rim-action" catchtap="onRemoveRim">去外圈底色</view>
         <text class="section-count">{{usedColors.length}}种</text>
       </view>
       <scroll-view wx:if="{{hasUnmatchedColors || localRecoveryError || localRecoveryNotice}}" class="colorbar-feedback" scroll-y="true" catchtouchstart="stopPropagation" catchtouchmove="stopPropagation" catchtouchend="stopPropagation" catchtouchcancel="stopPropagation" style="height: {{colorbarFeedbackHeightPx}}px;">
@@ -350,8 +353,8 @@
           >
             <view class="color-bead" style="background:{{item.hex}};">
               <view class="bead-info">
-                <text class="bead-code">{{item.code}}</text>
-                <text class="bead-count">x{{item.count}}</text>
+                <text class="bead-code" style="color:{{swatch.ink(item.hex)}};">{{item.code}}</text>
+                <text class="bead-count" style="color:{{swatch.ink(item.hex)}};">x{{item.count}}</text>
               </view>
             </view>
           </view>
@@ -370,7 +373,7 @@
       <view wx:if="{{!colorbarExpanded}}" class="colors-compact-wrapper">
         <view class="current-color-fixed">
           <view class="current-color-bead" style="background:{{currentColor}};">
-            <text class="bead-code-large">{{currentCode}}</text>
+            <text class="bead-code-large" style="color:{{swatch.ink(currentColor)}};">{{currentCode}}</text>
           </view>
           <text class="current-color-label">当前颜色</text>
         </view>
@@ -391,7 +394,7 @@
               data-color="{{item.hex}}"
             >
               <view class="color-bead-compact" style="background:{{item.hex}};">
-                <text class="bead-code-compact">{{item.code}}</text>
+                <text class="bead-code-compact" style="color:{{swatch.ink(item.hex)}};">{{item.code}}</text>
               </view>
             </view>
           </view>
@@ -418,7 +421,7 @@
               data-color="{{item.hex}}"
             >
               <view class="color-bead-expanded" style="background:{{item.hex}};">
-                <text class="bead-code-expanded">{{item.code}}</text>
+                <text class="bead-code-expanded" style="color:{{swatch.ink(item.hex)}};">{{item.code}}</text>
               </view>
             </view>
           </view>
@@ -494,22 +497,22 @@
     <view class="modal-mask" bindtap="onCloseColorReplaceModal"></view>
     <view class="modal-content">
       <view class="modal-header">
-        <text class="modal-title">替换颜色</text>
+        <text class="modal-title">批量换色</text>
         <text class="modal-close" bindtap="onCloseColorReplaceModal">×</text>
       </view>
       <view class="modal-body">
         <view class="replace-target">
           <text class="label">替换为</text>
           <view class="color-bead" style="background:{{replaceTargetColor}};"></view>
-          <text class="color-code">{{replaceTargetColor}}</text>
+          <text class="color-code">{{replaceTargetCode}} · {{replaceTargetColor}}</text>
         </view>
         <view class="replace-divider"></view>
         <view class="replace-source-title">
-          <text>选择要被替换的已使用颜色</text>
+          <text>选原色 · 用量少的排在前面</text>
         </view>
         <scroll-view class="used-colors-grid" scroll-y>
           <view
-            wx:for="{{usedColors}}"
+            wx:for="{{replaceOptions}}"
             wx:key="hex"
             class="replace-color-item"
             bindtap="onReplaceColor"
@@ -517,7 +520,7 @@
           >
             <view class="color-bead" style="background:{{item.hex}};"></view>
             <text class="color-code">{{item.code}}</text>
-            <text class="color-count">x{{item.count}}</text>
+            <text class="color-count">{{item.count}} 颗</text>
           </view>
         </scroll-view>
       </view>
@@ -528,7 +531,7 @@
     <view class="modal-mask" bindtap="onCancelReplaceColor"></view>
     <view class="modal-content-center">
       <view class="modal-header">
-        <text class="modal-title">确认替换颜色？</text>
+        <text class="modal-title">替换全部 {{replaceCount}} 颗？</text>
       </view>
       <view class="modal-body-center">
         <view class="replace-info">
@@ -553,6 +556,7 @@
           </view>
         </view>
       </view>
+      <view class="replace-warning">{{replaceCount <= 5 ? '用量较少，请留意眼睛、嘴线等细节。' : ''}}替换后可撤回。</view>
       <view class="modal-footer">
         <view class="modal-btn cancel" bindtap="onCancelReplaceColor">
           <text>取消</text>

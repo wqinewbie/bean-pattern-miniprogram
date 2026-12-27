@@ -1,4 +1,4 @@
-<view class="beta-page flow-generate" style="padding-top:{{betaTopInset}}px" wx:if="{{tempAiBeta}}">
+<view class="beta-page flow-generate {{workbenchMode === 'ai' && uploadedImage ? 'flow-with-notice' : ''}}" style="padding-top:{{betaTopInset}}px" wx:if="{{tempAiBeta}}">
   <view class="flow-heading-row"><text class="beta-title">制作</text><text class="flow-text-action" bindtap="onBetaPatterns">我的图纸 ›</text></view>
   <view class="flow-mode-switch" role="tablist" aria-label="制作方式">
     <button id="workbench-direct" class="flow-mode {{workbenchMode === 'direct' ? 'flow-mode-active' : ''}}" bindtap="onDirectConvert" role="tab" aria-selected="{{workbenchMode === 'direct'}}">直接转图</button>
@@ -26,7 +26,7 @@
     <view wx:if="{{quoteError}}" class="flow-inline-error"><text>{{quoteError}}</text><text class="flow-text-action" bindtap="onRetryQuote">重新确认用量</text></view>
     <view wx:if="{{creditError}}" class="flow-inline-error">
       <text>{{creditError}}</text>
-      <text wx:if="{{availability.billingMode === 'AI_PASS'}}" class="flow-text-action" bindtap="onCreditCenter">次数与订单 ›</text>
+      <text id="ai-shortage-orders" wx:if="{{availability.billingMode === 'AI_PASS'}}" class="flow-text-action" bindtap="onCreditCenter">次数与订单 ›</text>
       <text class="flow-text-action" bindtap="onRefreshCredits">{{creditRefreshLoading ? '读取中…' : '刷新余额'}}</text>
     </view>
     <view wx:if="{{paidSubmissionRecovery}}" class="flow-recovery">
@@ -43,8 +43,8 @@
       <text class="beta-small">相册或拍照 · 支持拖动、缩放裁剪</text>
     </view>
     <view wx:if="{{uploadedImage}}" class="flow-image-actions">
-      <button wx:if="{{hasCropSource}}" class="flow-text-button" disabled="{{isGenerating || cropProcessing || submissionUncertain || submittedTaskReady}}" bindtap="onReAdjustImage">调整裁剪</button>
-      <button class="flow-text-button" disabled="{{isGenerating || cropProcessing || submissionUncertain || submittedTaskReady}}" bindtap="onChooseImage">换一张</button>
+      <button wx:if="{{hasCropSource}}" class="flow-text-button" disabled="{{isGenerating || cropProcessing || submissionUncertain || submittedTaskReady}}" id="maker-recrop" bindtap="onReAdjustImage">调整裁剪</button>
+      <button id="maker-reselect" class="flow-text-button" disabled="{{isGenerating || cropProcessing || submissionUncertain || submittedTaskReady}}" bindtap="onChooseImage">换一张</button>
     </view>
     <text class="beta-small">自动匹配图片比例和图纸尺寸。</text>
   </view>
@@ -67,16 +67,24 @@
   <text class="beta-small flow-preview-note">AI 生成体验版，结果仅供参考，可能与原图存在差异。</text>
   <view class="flow-processing-note">
     <text class="beta-small">点击生成，即同意上传并处理您有权使用的图片，结果保存到“我的图纸”。</text>
-    <text class="flow-text-action" bindtap="onProcessingDetails">图片处理说明{{showProcessingDetails ? ' ⌃' : ' ›'}}</text>
+    <text class="flow-text-action" id="ai-processing-details" bindtap="onProcessingDetails">图片处理说明{{showProcessingDetails ? ' ⌃' : ' ›'}}</text>
     <view wx:if="{{showProcessingDetails}}" class="flow-processing-details">
       <text class="beta-small">图片接收方：{{processingRecipient || '选择风格后显示'}}；处理地区：{{processingRegion === 'CN' ? '中国境内' : (overseasRequired ? '境外' : '暂未读取')}}。</text>
       <text class="beta-small">{{availability.billingMode === 'AI_PASS' ? '提交时预占 1 次，AI 参考图成功后结算，确认失败后解除预占。可用次数见“次数与订单”。' : 'AI 参考图成功后扣除所示积分，AI 生成失败返还积分。'}}参考图生成成功后，转图纸失败可免费重转。</text>
       <text class="beta-small">本体验版仅使用中国境内图像处理服务。</text>
-      <text class="flow-text-action" bindtap="onBetaPrivacy">隐私政策与删除说明 ›</text>
-      <text wx:if="{{privacyConsent || crossBorderConsent}}" class="flow-text-action" bindtap="onRevokeProcessingConsent">撤回图片处理授权</text>
+      <text class="flow-text-action" id="ai-privacy" bindtap="onBetaPrivacy">隐私政策与删除说明 ›</text>
+      <text wx:if="{{privacyConsent || crossBorderConsent}}" class="flow-text-action" id="ai-consent-revoke" bindtap="onRevokeProcessingConsent">撤回图片处理授权</text>
     </view>
   </view>
   <view class="flow-primary-bar">
+    <view wx:if="{{uploadedImage && sessionReady && availability.available && processingRecipient && !submissionUncertain && !submittedTaskReady && !paidSubmissionRecovery && !creditError && !capacityFull && !availability.settlementLimitReached}}" class="beta-small flow-use-notice">
+      <text>点击生成即同意上传至{{processingRecipient}}处理。</text>
+      <block wx:if="{{creditWallet && !walletError && creditWallet.billingMode === availability.billingMode}}">
+        <text id="ai-pass-balance" wx:if="{{availability.billingMode === 'AI_PASS'}}" class="flow-available flow-available-link" role="button" bindtap="onCreditCenter" aria-label="查看次数与订单">可用 {{creditWallet.availableCredits}} 次 ›</text>
+        <text wx:else class="flow-available">可用 {{creditWallet.availableCredits}} {{creditWallet.unitName}}</text>
+      </block>
+      <view wx:if="{{availability.billingMode === 'AI_PASS'}}">预占 1 次，参考图成功后扣次，确认失败解除预占。</view>
+    </view>
     <text wx:if="{{betaError || styleError || availabilityError || walletError || quoteError || creditError || capacityError}}" class="beta-small">操作未完成，请查看上方提示。</text>
     <text wx:elif="{{quoteNotice}}" class="beta-small">{{quoteNotice}}</text>
     <button class="beta-button beta-button-primary" loading="{{paidSubmissionChecking || navigatingTask || isGenerating || quotePreparing || cropProcessing || consentPrompting || creditRefreshLoading || capacityChecking}}" disabled="{{paidSubmissionRecovery || paidSubmissionChecking || navigatingTask || isGenerating || quotePreparing || cropProcessing || consentPrompting || creditRefreshLoading || capacityChecking || (uploadedImage && sessionReady && !submittedTaskReady && !submissionUncertain && (!catalogLoaded || !availability.available || (styleCatalog.enabled && !selectedStyle.enabled)))}}" bindtap="onPrimaryGenerate">
