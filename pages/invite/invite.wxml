@@ -5,7 +5,7 @@
     <view class="hero-card warm-panel">
       <view class="hero-badge">好友同行计划</view>
       <text class="hero-title">邀请好友一起玩拼豆</text>
-      <text class="hero-desc">{{creditMode ? '分享邀请码，记录好友加入。支付暂未开放，邀请记录不会自动兑换为 AI 积分。' : '好友使用你的邀请码登录后，可参与邀请注册与邀请充值任务，一起解锁更多奖励。'}}</text>
+      <text class="hero-desc">{{creditMode ? '分享邀请码，记录好友加入。邀请记录不会自动兑换为 AI 次数或积分。' : '好友使用你的邀请码登录后，可参与邀请注册与邀请充值任务，一起解锁更多奖励。'}}</text>
     </view>
 
     <view class="section-card code-card">

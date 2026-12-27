@@ -82,6 +82,7 @@ module.exports = function withTempBeta(page) {
         this.setData({ isGenerating: false, uploadedImage: '', hasCropSource: false, betaHistory: [], availability: null, privacyConsent: false, crossBorderConsent: false, betaError: '', historyError: '', styleCatalog: null, catalogLoaded: false, selectedStyle: null, styleKey: '', quote: null, creditWallet: null, creditRefreshLoading: false, walletError: '', styleError: '', availabilityError: '', showGenerationConfirm: false, mode: 'auto' });
       }
       if (!this.data.toolsOnlyRelease) {
+        if (this.data.quote) this.scheduleQuoteExpiry();
         this.loadBetaAvailability();
         this.loadStyleCatalog();
         this.loadCreditWallet();
@@ -401,7 +402,6 @@ module.exports = function withTempBeta(page) {
       // a routine quote refresh keeps the same intent and its duplicate-click lock.
       if (resetConsent) this._primaryAction = null;
       this.clearQuoteExpiry();
-      this._betaRequoteNeeded = false;
       this._quoteEpoch = (this._quoteEpoch || 0) + 1;
       this._betaPending = null;
       this.setData(Object.assign({ quote: null, quotePreparing: false, quoteError: '', quoteNotice: '', submissionUncertain: false, creditError: '', creditRequiredCredits: null }, resetConsent ? { privacyConsent: false, crossBorderConsent: false, consentPrompting: false, capacityChecking: false, capacityError: '', capacityFull: false } : {}));
@@ -417,14 +417,25 @@ module.exports = function withTempBeta(page) {
         && pending.signature === this.creditSignature() && this.data.privacyConsent
         && (!this.data.overseasRequired || this.data.crossBorderConsent);
     },
+    requireQuoteConfirmation(reason = 'QUOTE_EXPIRED', rejected) {
+      // A local expiry cannot determine the outcome of an attempted submission.
+      // Only a definite rejection of this same request may retire its receipt.
+      if (rejected ? rejected !== this._betaPending : this._betaPending?.submissionAttempted) return;
+      if (rejected) paidSubmission.remove(rejected.receipt);
+      const { capacityError, capacityFull } = this.data;
+      this.resetCreditRequest(true);
+      const cause = reason === 'QUOTE_EXPIRED' ? '用量确认已过期' : '用量或处理条件已变化';
+      this.setData({ capacityError, capacityFull, showGenerationConfirm: false,
+        quoteError: cause + '，图片已保留。请点击“重新确认用量”，确认后再生成。' });
+    },
     scheduleQuoteExpiry() {
       this.clearQuoteExpiry();
-      const pending = this._betaPending, quote = this.data.quote;
+      const pending = this._betaPending, quote = this.data.quote, owner = this._betaOwner;
       if (!quote || !pending || pending.submissionAttempted) return;
+      if (credits.quoteExpired(quote)) return this.requireQuoteConfirmation();
       this._quoteExpiryTimer = setTimeout(() => {
-        if (!this._betaAlive || this._betaPending !== pending || pending.submissionAttempted) return;
-        this.resetCreditRequest(false);
-        this.maybePrepareCreditQuote();
+        if (!this._betaAlive || owner !== session() || owner !== this._betaOwner || this._betaPending !== pending || pending.submissionAttempted) return;
+        this.scheduleQuoteExpiry();
       }, Math.min(2147483647, Math.max(1, quote.expiresAtMs - Date.now() + 1)));
       if (this._quoteExpiryTimer && this._quoteExpiryTimer.unref) this._quoteExpiryTimer.unref();
     },
@@ -439,7 +450,7 @@ module.exports = function withTempBeta(page) {
           || d.capacityChecking || d.showAdjustModal || d.cropProcessing || this._betaImageWork || this._betaChoosingImage
           || this._betaPending && this._betaPending.submissionAttempted) return;
       if (!this.checkCreditBalance(d.quote ? d.quote.credits : d.selectedStyle.credits)) return;
-      if (d.quote && !credits.quoteExpired(d.quote)) { this.scheduleQuoteExpiry(); return; }
+      if (d.quote) return this.scheduleQuoteExpiry();
       return this.onGetCreditQuote();
     },
     async onPrimaryGenerate() {
@@ -685,7 +696,7 @@ module.exports = function withTempBeta(page) {
           if (this._betaAlive && owner === session()) this.setData({ betaError: '图片处理服务或条款已变化，请重新阅读并同意说明' });
           return;
         }
-        if (credits.quoteExpired(quote)) throw new Error('报价已过期，请重新获取');
+        if (credits.quoteExpired(quote)) return this.requireQuoteConfirmation();
         pending.quote = quote;
         this.setData({ quote, quoteNotice: quote.credits !== selectedStyle.credits
           ? '本次用量已更新为 ' + quote.credits + ' ' + quote.unitName + '，请确认后继续。' : '' });
@@ -765,7 +776,6 @@ module.exports = function withTempBeta(page) {
         if (!this._betaDestroyed && owner === session()) {
           this.setData({ isGenerating: false });
           if (this._betaPending && this._betaPending.submissionAttempted) this.setData({ submissionUncertain: true });
-          if (this._betaRequoteNeeded && this._betaAlive) { this._betaRequoteNeeded = false; this.maybePrepareCreditQuote(); }
         }
       }
     },
@@ -780,11 +790,7 @@ module.exports = function withTempBeta(page) {
       const signature = this.creditSignature();
       if (!pending || !quote || !pending.quote || !pending.submissionAttempted && pending.signature !== signature || pending.quote.quoteId !== quote.quoteId) throw new Error('正在准备本次积分，请稍后确认');
       if (!this.checkCreditBalance(quote.credits)) return;
-      if (!pending.submissionAttempted && credits.quoteExpired(quote)) {
-        this.resetCreditRequest(false);
-        this._betaRequoteNeeded = true;
-        throw new Error('报价已过期，请等待新积分准备后再次确认');
-      }
+      if (!pending.submissionAttempted && credits.quoteExpired(quote)) return this.requireQuoteConfirmation();
       this.clearQuoteExpiry();
       // Freeze the exact consent/quote payload before the first attempt. Ambiguous retries reuse it.
       if (!pending.body) pending.body = {
@@ -796,6 +802,7 @@ module.exports = function withTempBeta(page) {
       if (availability.billingMode === credits.PAID_PASS && !pending.receipt) {
         if (!identity.current()) await request.get('/user/profile');
         if (!this._betaAlive || owner !== session() || this._betaPending !== pending) return;
+        if (!pending.submissionAttempted && credits.quoteExpired(quote)) return this.requireQuoteConfirmation();
         const previous = paidSubmission.current();
         if (previous && previous.quoteId !== quote.quoteId) {
           await this.restorePaidSubmission();
@@ -822,11 +829,10 @@ module.exports = function withTempBeta(page) {
         }
         if (owner === session() && this._betaPending === pending
             && /^(QUOTE_EXPIRED|QUOTE_MISMATCH|PRICE_CHANGED|POLICY_CHANGED)$/.test(credits.codeOf(err))) {
-          paidSubmission.remove(pending.receipt);
-          this.resetCreditRequest(/PRICE_CHANGED|POLICY_CHANGED/.test(credits.codeOf(err)));
-          this._betaRequoteNeeded = true;
+          this.requireQuoteConfirmation(credits.codeOf(err), pending);
           this.loadCreditWallet();
           this.loadStyleCatalog();
+          return;
         }
         throw err;
       }

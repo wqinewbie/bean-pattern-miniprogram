@@ -5,7 +5,7 @@
     <view class="hero-card warm-panel">
       <view class="hero-badge">邀请成果看板</view>
       <text class="hero-title">邀请记录</text>
-      <text class="hero-desc">{{creditMode ? '查看已有好友邀请与历史记录。支付暂未开放，邀请记录不会自动兑换为 AI 积分。' : '查看你已邀请的好友与首充进度，任务完成情况会在这里持续更新。'}}</text>
+      <text class="hero-desc">{{creditMode ? '查看好友邀请和注册记录。邀请记录不会自动兑换为 AI 次数或积分。' : '查看你已邀请的好友与首充进度，任务完成情况会在这里持续更新。'}}</text>
       <view class="hero-code-box">
         <text class="hero-code-label">当前邀请码</text>
         <text class="hero-code-value">{{inviteCode || '暂无邀请码'}}</text>
@@ -37,7 +37,7 @@
       <view class="section-head section-head--compact">
         <view>
           <text class="section-title">好友记录</text>
-          <text class="section-subtitle">查看已记录的好友注册状态，当前支付暂未开放</text>
+          <text class="section-subtitle">查看已记录的好友注册状态</text>
         </view>
         <view class="section-icon section-icon--orange">👥</view>
       </view>

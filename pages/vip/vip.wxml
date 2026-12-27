@@ -79,6 +79,6 @@
     </view>
     <view class="bottom-space"></view>
   </scroll-view>
-  <view wx:if="{{!aiPassLoading && !aiPassReadError && !aiPassPack && !aiPassOrders.length}}" class="payment-notice" aria-disabled="true">AI 生成体验版支付暂未开放。</view>
+  <view wx:if="{{!aiPassLoading && !aiPassReadError && !aiPassPack && !aiPassOrders.length}}" class="payment-notice" aria-disabled="true">当前没有可购买的 AI 次数包。</view>
   <login-modal id="login-modal" bind:loginsuccess="onShow" />
 </view>

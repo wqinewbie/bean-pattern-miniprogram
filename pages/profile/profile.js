@@ -1,5 +1,5 @@
 const request = require('../../utils/request');
-const { API_BASE_URL, TEMP_EXTERNAL_API_BETA, TOOLS_ONLY_RELEASE } = require('../../utils/config');
+const { API_BASE_URL, TOOLS_ONLY_RELEASE } = require('../../utils/config');
 const { cacheProfile, requireLogin } = require('../../utils/profile-guard');
 const storage = require('../../utils/storage');
 const store = require('../../utils/store');
@@ -87,9 +87,6 @@ Page({
     notifications: [],
     unreadCount: 0,
 
-    // 帮助中心
-    helpFaqs: [],
-
     // 防重复点击
     processing: false,
     taskActionProcessingCode: '',
@@ -145,7 +142,6 @@ Page({
     this.calcSafeAreas();
     this.loadWatermarkSetting();
     this.loadLocalData();
-    this.loadHelpFaqs();
   },
 
   calcSafeAreas() {
@@ -474,49 +470,6 @@ Page({
         console.error('加载通知失败:', err);
         this.setData({ notifications: [], unreadCount: 0 });
       });
-  },
-
-  loadHelpFaqs() {
-    if (TEMP_EXTERNAL_API_BETA === true) {
-      this.setData({ helpFaqs: [
-        {
-          question: '如何开始创建拼豆图纸？',
-          answer: '选择“转图纸”上传图片，拖拽、缩放确认裁剪范围后生成图纸。AI 生成体验版也从上传图片开始，当前仅使用国内服务；选图、裁剪确认后立即生成 AI 预览，再按需制作拼豆图纸。',
-        },
-        {
-          question: 'AI 体验如何使用积分？',
-          answer: 'AI 体验向白名单限量开放，使用服务端发放的赠送积分。各风格消耗不同，请先查看本次报价和可用余额，再确认生成。本版本充值和支付暂未开放。',
-        },
-        {
-          question: '生成的图纸可以编辑吗？',
-          answer: '普通图片生成的方形图纸可进入编辑并保存修订；矩形图纸暂不支持旧画板编辑。AI 结果仅作为体验参考，不开放专业图纸编辑，可能与原图存在差异，不保证身份或专业制作质量。',
-        },
-        {
-          question: '如何查看和保存结果？',
-          answer: '可查看原图、拼豆效果图和色号图，在本人历史中重新打开结果。按页面按钮并授权后可保存图片到相册；AI 效果图和色号图保留体验标识。本版本不提供一键生成分享海报。',
-        },
-      ] });
-      return;
-    }
-    const faqs = [
-      {
-        question: '如何开始创建我的第一个拼豆图纸？',
-        answer: '您可以选择"图片转图纸"上传照片，或使用"AI一键生成"输入文字描述，系统会自动为您生成拼豆图纸。',
-      },
-      {
-        question: '什么是魔法值？如何获取？',
-        answer: '魔法值用于生成AI图纸和使用高级功能。您可以通过签到、完成任务领取礼品包，兑换后获得魔法值，也可以通过充值会员或购买次卡获得。',
-      },
-      {
-        question: '生成的图纸可以修改吗？',
-        answer: '可以！点击图纸进入预览页面后，可以进行颜色替换、尺寸调整等编辑操作。',
-      },
-      {
-        question: '如何保存和分享我的作品？',
-        answer: '在预览页面点击"保存"可将图纸保存到"我的图纸"，点击"分享"可生成海报分享给好友。',
-      },
-    ];
-    this.setData({ helpFaqs: faqs });
   },
 
   markNotificationsRead() {

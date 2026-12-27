@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { fixture, clone, IDENTITY_B } = require('./protocol-harness.cjs');
+const { fixture, clone, flush, IDENTITY_A, IDENTITY_B } = require('./protocol-harness.cjs');
 
 const quoteId = 'synthetic-accepted-quote';
 const taskId = 'beta_' + 'a'.repeat(32);
@@ -38,6 +38,118 @@ function ready(f) {
   };
   return p;
 }
+
+function confirmedQuote(options = {}) {
+  const f = fixture({ toolsOnlyRelease: false, ...options }), p = ready(f);
+  Object.assign(p.data, {
+    styleCatalog: { enabled: true }, catalogLoaded: true, showGenerationConfirm: true,
+    creditWallet: { billingMode: 'AI_PASS', availableCredits: 2 }
+  });
+  Object.assign(p.data.selectedStyle, { credits: 1, providerRegion: 'CN', unitName: '次' });
+  Object.assign(p._betaPending, { owner: p._betaOwner, signature: p.creditSignature() });
+  const upload = p._betaPending.upload, uploads = [];
+  f.load('utils/request.js').uploadImage = async file => { uploads.push(file); return upload; };
+  p.scheduleQuoteExpiry();
+  const timer = f.state.timers.at(-1);
+  return { f, p, uploads, timer };
+}
+
+test('an idle quote expires without uploading again, and the next confirmation only checks usage', async () => {
+  const { f, p, uploads, timer } = confirmedQuote();
+  p.data.quote.expiresAtMs = Date.now() - 1;
+  timer();
+  await flush();
+  assert.deepEqual(uploads, []);
+  assert.equal(f.state.requests.length, 0);
+  assert.equal(p.data.quote, null);
+  assert.equal(p.data.uploadedImage, 'wxfile://synthetic');
+  assert.match(p.data.quoteError, /过期.*重新确认用量/);
+  const retry = p.onRetryQuote();
+  f.respond('/privilege/check/pattern-box', { current: 0, limit: 10, canAdd: true });
+  await flush();
+  assert.deepEqual(uploads, ['wxfile://synthetic']);
+  f.respond('/ai/temp-beta/quote', {
+    ...p.data.selectedStyle, billingMode: 'AI_PASS', quoteId: 'synthetic-new-quote',
+    expiresAt: new Date(Date.now() + 60000).toISOString()
+  });
+  await retry;
+  timer(); // An already queued callback must not invalidate the new quote.
+  assert.equal(p.data.quote.quoteId, 'synthetic-new-quote');
+  assert.match(p.data.quoteNotice, /尚未提交/);
+  assert.equal(f.requests('/ai/generate').length, 0);
+  assert.equal(saved(f), undefined);
+});
+
+test('expiry on resume, refresh, before submit, or by the server never starts a replacement quote', async () => {
+  for (const stage of ['resume', 'refresh', 'submit', 'profile', 'server']) {
+    const { f, p, uploads } = confirmedQuote({ noIdentity: stage === 'profile' });
+    if (stage === 'resume') p.onHide();
+    if (['resume', 'refresh', 'submit'].includes(stage)) p.data.quote.expiresAtMs = Date.now() - 1;
+    const action = stage === 'resume' ? p.onShow() : stage === 'refresh' ? p.maybePrepareCreditQuote() : p.onGenerate();
+    await flush();
+    if (stage === 'server') f.error('/ai/generate', 'QUOTE_EXPIRED');
+    if (stage === 'profile') {
+      p.data.quote.expiresAtMs = Date.now() - 1;
+      f.respond('/user/profile', { id: 101, accountIdentity: IDENTITY_A });
+    }
+    await flush();
+    assert.deepEqual(uploads, [], stage);
+    assert.equal(f.requests('/ai/generate').length, stage === 'server' ? 1 : 0, stage);
+    await action;
+    p.maybePrepareCreditQuote();
+    await flush();
+    assert.deepEqual(uploads, [], stage);
+    assert.equal(f.requests('/ai/temp-beta/quote').length, 0, stage);
+    assert.match(p.data.quoteError, /过期.*重新确认用量/, stage);
+    assert.equal(p.data.uploadedImage, 'wxfile://synthetic', stage);
+    assert.equal(saved(f), undefined, stage);
+  }
+});
+
+test('resuming a valid quote rearms expiry, but stale timers respect consent withdrawal and account changes', async () => {
+  for (const change of ['none', 'revoke', 'switch']) {
+    const { f, p, uploads } = confirmedQuote();
+    const quote = p.data.quote;
+    p.onHide();
+    const timers = f.state.timers.length;
+    p.onShow();
+    assert.equal(f.state.timers.length, timers + 1);
+    const timer = f.state.timers.at(-1);
+    if (change === 'revoke') p.onRevokeProcessingConsent();
+    if (change === 'switch') {
+      f.values.set('sessionId', 'SYNTHETIC_OTHER');
+      p.onShow();
+    }
+    quote.expiresAtMs = Date.now() - 1;
+    timer();
+    await flush();
+    assert.equal(!!p.data.quoteError, change === 'none');
+    assert.equal(p.data.uploadedImage, change === 'switch' ? '' : 'wxfile://synthetic');
+    if (change === 'revoke') assert.match(p.data.quoteNotice, /已撤回/);
+    assert.deepEqual(uploads, []);
+    assert.equal(f.state.requests.length, 0);
+  }
+});
+
+test('a queued expiry leaves a lost generation response and its original submission marker intact', async () => {
+  const { f, p, uploads, timer } = confirmedQuote();
+  const pending = p._betaPending;
+  const submit = p.onGenerate();
+  await flush();
+  f.reject('/ai/generate');
+  await submit;
+  p.data.quote.expiresAtMs = Date.now() - 1;
+  timer();
+  p.onHide();
+  p.onShow();
+  p.maybePrepareCreditQuote();
+  await flush();
+  assert.equal(p.data.submissionUncertain, true);
+  assert.equal(p._betaPending, pending);
+  assert.equal(saved(f)?.[1], quoteId);
+  assert.deepEqual(uploads, []);
+  assert.equal(f.state.requests.length, 1);
+});
 
 async function interrupted() {
   const f = fixture({ toolsOnlyRelease: false });
