@@ -5289,9 +5289,15 @@ Page(patternOp.withOwner({
       }
     } catch (err) {
       if (!current()) return;
-      diagnostics.error('预览生成失败:', err);
+      diagnostics.error(aiGenerated ? '画板导出失败' : '预览生成失败', err);
       this.setData({ loading: false });
-      wx.showToast({ title: err && err.code === 'PATTERN_CANVAS_LAYOUT_LIMIT' ? '图纸过大，请减小尺寸后重试' : '预览失败，请重试', icon: 'none' });
+      let title = '预览失败，请重试';
+      if (aiGenerated) {
+        title = nativeStarted ? '未能保存，请检查相册权限后重试' : '导出失败，请重试';
+        if (err && err.message === 'AI_EXPORT_LABEL_FAILED') title = 'AI 标识添加失败，未保存';
+      }
+      if (err && err.code === 'PATTERN_CANVAS_LAYOUT_LIMIT') title = '图纸过大，请减小尺寸后重试';
+      wx.showToast({ title, icon: 'none' });
     } finally {
       if (this._drawExportFlight === flight) {
         this._drawExportFlight = null;

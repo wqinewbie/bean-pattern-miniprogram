@@ -16,7 +16,7 @@
       <button wx:if="{{hasProtocolPending}}" id="draw-retry-save" class="bp-primary" bindtap="onRetryProtocolSave">核对并重试原保存</button>
       <button wx:if="{{canSaveBoxCopy}}" id="draw-recovery-copy" class="bp-primary" bindtap="onBoxRecoveryCopy">另存新图纸</button>
       <button id="draw-capacity-draft" class="bp-primary" bindtap="onBoxRecoveryDraft">保存草稿</button>
-      <button id="draw-capacity-export" class="bp-secondary" bindtap="onBoxRecoveryExport">预览并导出</button>
+      <button id="draw-capacity-export" class="bp-secondary" bindtap="onBoxRecoveryExport">{{sourceRecordType === 'AI' ? '保存到相册' : '预览并导出'}}</button>
       <button id="draw-capacity-manage" class="bp-secondary" bindtap="onManageDrawings">查看我的图纸与草稿</button>
       <button id="draw-capacity-keep" class="bp-secondary" bindtap="onKeepDrawing">继续编辑</button>
     </view>
@@ -46,7 +46,7 @@
     </view>
     <view class="draw-actions">
       <view id="draw-export" class="action-btn" bindtap="onExport">
-        <text class="action-text">预览</text>
+        <text class="action-text">{{sourceRecordType === 'AI' ? '保存到相册' : '预览'}}</text>
       </view>
       <view id="draw-save-box" class="action-btn" bindtap="onSaveToBox">
         <text class="action-text">{{editingSourceBoxId && !editingBoxId && (sourceRecordType === 'AI' || sourceRecordType === 'EDIT') ? '预览后入箱' : '保存到我的图纸'}}</text>

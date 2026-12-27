@@ -17,10 +17,18 @@ function crc32(bytes) {
 }
 
 function aiPng(buffer, id) {
-  if (!(buffer instanceof ArrayBuffer) || !/^[a-f0-9]{32}$/.test(id)) throw new Error(MARK_ERROR);
+  if (!/^[a-f0-9]{32}$/.test(id)) throw new Error(MARK_ERROR);
+  let view;
+  try {
+    // WeChat file APIs may create the buffer in another JS realm. Use the
+    // intrinsic brand check, which still rejects views, shims and shared buffers.
+    Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get.call(buffer);
+    view = new DataView(buffer);
+  } catch (_) {
+    throw new Error(MARK_ERROR);
+  }
   const bytes = new Uint8Array(buffer);
   if (!PNG_SIGNATURE.every((value, index) => bytes[index] === value)) throw new Error(MARK_ERROR);
-  const view = new DataView(buffer);
   let offset = 8, dataStart = -1, ended = false;
   while (offset + 12 <= bytes.length) {
     const length = view.getUint32(offset);
