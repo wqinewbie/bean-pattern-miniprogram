@@ -21,8 +21,12 @@
 
         <block wx:if="{{!showGeneratingOverlay}}">
           <block wx:if="{{activeTab === 'original'}}">
-            <image wx:if="{{currentPreviewUrl}}" class="preview-img {{mirrorOn && !mirroredOriginalUrl ? 'preview-img--mirror' : ''}}" src="{{currentPreviewUrl}}" mode="aspectFit" bindtap="onPreviewImage"/>
-            <view wx:if="{{isHydrated && !currentPreviewUrl}}" class="image-placeholder">
+            <view wx:if="{{originalPreviewError}}" class="image-placeholder">
+              <text class="ph-text">原图暂未显示，图纸数据仍保留。</text>
+              <button wx:if="{{privateOriginal && (sourceType === 'BOX' || sourceType === 'HISTORY')}}" class="result-conversion-back" bindtap="onRetryResultOriginal" disabled="{{originalPreviewRetrying}}">{{originalPreviewRetrying ? '正在读取原图…' : '重新加载原图'}}</button>
+            </view>
+            <image wx:elif="{{currentPreviewUrl}}" class="preview-img {{mirrorOn && !mirroredOriginalUrl ? 'preview-img--mirror' : ''}}" src="{{currentPreviewUrl}}" mode="aspectFit" bindtap="onPreviewImage" data-src="{{currentPreviewUrl}}" data-version="{{originalPreviewVersion}}" data-document="{{resultRasterDocument}}" binderror="onResultOriginalError"/>
+            <view wx:elif="{{isHydrated}}" class="image-placeholder">
               <text class="ph-icon">🖼️</text>
               <text class="ph-text">暂无图片</text>
             </view>
@@ -67,7 +71,7 @@
       </view>
 
       <view class="tab-bar">
-        <view wx:if="{{originalUrl}}" class="tab {{activeTab==='original'?'tab--active':''}}" bindtap="onTabChange" data-tab="original">原图</view>
+        <view wx:if="{{originalUrl || privateOriginal}}" class="tab {{activeTab==='original'?'tab--active':''}}" bindtap="onTabChange" data-tab="original">原图</view>
         <view wx:if="{{resultUrl || rgbData.length > 0}}" class="tab {{activeTab==='result'?'tab--active':''}}" bindtap="onTabChange" data-tab="result">效果图</view>
         <view class="tab {{activeTab==='pattern'?'tab--active':''}}" bindtap="onTabChange" data-tab="pattern">色号图</view>
       </view>

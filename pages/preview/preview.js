@@ -299,7 +299,9 @@ Page(patternOp.withOwner({
       const recordSourceType = String(data.sourceType || data.source || data.type || '').toUpperCase();
       const aiStyleTag = data.aiStyle || data.style || 'AI';
       const isAiStyle = this.data.isAiStyle || recordSourceType.includes('AI') || !!(data.aiStyle || data.originalImageUrl || data.inputImageUrl);
-      const originalUrl = (sourceType === 'DRAFT') ? '' : (data.originalImageUrl || data.inputImageUrl || data.sourceUrl || '');
+      const savedPrivateOriginal = sourceType !== 'DRAFT' && data.privateOriginal === true;
+      const originalUrl = sourceType === 'DRAFT' ? '' : savedPrivateOriginal ? (data.sourceUrl || '')
+        : (data.originalImageUrl || data.inputImageUrl || data.sourceUrl || '');
       const totalBeads = parsedColorPalette.reduce((sum, c) => sum + (c.count || 0), 0);
       const drawingWasUpdated = sourceType === 'BOX' && typeof data.drawingRevision === 'string' && data.drawingRevision !== '0';
       const renderedPatternUrl = compactDraftRecovery || isExperiencePattern || drawingWasUpdated ? '' : (data.renderedPatternUrl || '');
@@ -319,7 +321,9 @@ Page(patternOp.withOwner({
       // The view and editor use palette indexes. Keep the original serialized cells
       // in the logic layer for revision and linked-record comparisons.
       this.setData({ compactDraftRecovery, compactDraftReadOnly: compactDraftRecovery && !this._compactDraftRevision,
-        privateOriginal: data.privateOriginal === true, sourceHistoryId: protocol.wireId(data.sourceHistoryId), isExperiencePattern, manualRevision, sourceTaskId, sourceBoxId: data.sourceBoxId || null, patternKind: data.patternKind || '', name: data.name || '', sourceUrl: data.sourceUrl || '', originalUrl, currentPreviewUrl: originalUrl, currentSize: data.gridSize || 64, brandName: (data.brand || 'MARD').toUpperCase(), colorCount: data.colorCount || parsedColorPalette.length, gridData: parsedGridData, colorPalette: parsedColorPalette, totalBeads, hasPatternData, hasResultData: hasPatternData, renderedPatternUrl, activeTab, boxId: returnedBoxId, draftId: returnedDraftId, historyId: returnedHistoryId, linkedHistoryBoxId, isSaved, canEnterFocusMode, loading: false, isHydrated: true, initialLoading: hasPatternData ? true : false, isAiStyle, aiStyleTag }, () => { if (hasPatternData && !renderedPatternUrl) setTimeout(() => this._generatePatternPreview2d(), 200); this.ensureMirroredOriginalUrl(); });
+        originalPreviewError: savedPrivateOriginal && !originalUrl,
+        privateOriginal: data.privateOriginal === true, originalHistoryId: savedPrivateOriginal && sourceType === 'BOX' ? protocol.wireId(data.historyId) : null,
+        sourceHistoryId: protocol.wireId(data.sourceHistoryId), isExperiencePattern, manualRevision, sourceTaskId, sourceBoxId: data.sourceBoxId || null, patternKind: data.patternKind || '', name: data.name || '', sourceUrl: data.sourceUrl || '', originalUrl, currentPreviewUrl: originalUrl, currentSize: data.gridSize || 64, brandName: (data.brand || 'MARD').toUpperCase(), colorCount: data.colorCount || parsedColorPalette.length, gridData: parsedGridData, colorPalette: parsedColorPalette, totalBeads, hasPatternData, hasResultData: hasPatternData, renderedPatternUrl, activeTab, boxId: returnedBoxId, draftId: returnedDraftId, historyId: returnedHistoryId, linkedHistoryBoxId, isSaved, canEnterFocusMode, loading: false, isHydrated: true, initialLoading: hasPatternData ? true : false, isAiStyle, aiStyleTag }, () => { if (hasPatternData && !renderedPatternUrl) setTimeout(() => this._generatePatternPreview2d(), 200); this.ensureMirroredOriginalUrl(); });
       const linked = sourceType !== 'BOX' && this._linkedSourcePixels && protocol.wireId(data.boxId);
       if (linked) {
         this._linkedBoxReadEpoch = epoch;
@@ -417,22 +421,21 @@ Page(patternOp.withOwner({
     const document = this._previewDocument();
     if (!this._previewDocumentCurrent(document) || this.data.loading || !this.data.isHydrated || !this.data.originalPreviewError) return;
     const type = this.data.sourceType, id = type === 'BOX' ? this.data.boxId : type === 'HISTORY' ? this.data.historyId : '';
-    if (!id || !this.data.originalUrl) return;
+    const originalImage = require('../../utils/original-image');
+    const source = originalImage.savedSource(this.data);
+    if (!source || (!source.original && !source.private)) return;
     const existing = this._previewOriginalRetryJob;
     if (existing && this._previewDocumentCurrent(existing.document)) return existing.promise;
-    const original = this.data.originalUrl, task = this.data.sourceTaskId || '';
+    const original = this.data.originalUrl;
     const current = () => this._previewDocumentCurrent(document) && this.data.sourceType === type
       && (type === 'BOX' ? this.data.boxId : this.data.historyId) === id && this.data.originalUrl === original;
     const job = { document }; this._previewOriginalRetryJob = job;
     this.setData({ originalPreviewRetrying: true });
     // Refresh the authorized URL only. Never replace the retained grid with a
     // potentially newer record while the user is viewing this document.
-    job.promise = this._ownedRequest.get((type === 'BOX' ? '/box/detail/' : '/history/detail/') + encodeURIComponent(id)).then(data => {
+    job.promise = originalImage.renew(this, source).then(url => {
       if (!current()) return;
-      const url = data && (data.originalImageUrl || data.inputImageUrl || data.sourceUrl);
-      if (typeof url !== 'string' || !url || url.split(/[?#]/, 1)[0] !== original.split(/[?#]/, 1)[0]
-          || (type === 'BOX' && String(data.sourceTaskId || '') !== task)) throw new Error('ORIGINAL_SOURCE_CHANGED');
-      this.setData({ originalUrl: url, currentPreviewUrl: url, mirroredOriginalUrl: '', originalPreviewError: false,
+      this.setData({ originalUrl: url, currentPreviewUrl: this.data.activeTab === 'original' ? url : '', mirroredOriginalUrl: '', originalPreviewError: false,
         originalPreviewVersion: this.data.originalPreviewVersion + 1 });
       this.ensureMirroredOriginalUrl();
     }).catch(error => {
@@ -488,7 +491,8 @@ Page(patternOp.withOwner({
 
   ensureMirroredOriginalUrl() {
     const { originalUrl, mirrorOn } = this.data;
-    if (!mirrorOn || !originalUrl) return;
+    // A signed GET is immutable. The preview already mirrors via WXSS.
+    if (!mirrorOn || !originalUrl || this.data.privateOriginal || /[?#]/.test(originalUrl)) return;
     if (this.data.mirroredOriginalUrl) return;
 
     if (/^https?:\/\//i.test(originalUrl)) {

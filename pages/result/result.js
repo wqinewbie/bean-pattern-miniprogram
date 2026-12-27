@@ -67,6 +67,9 @@ Page(patternOp.withOwner({
     // 旧参数（兼容）
     taskId: null,
     originalUrl: '',
+    originalPreviewError: false,
+    originalPreviewVersion: 0,
+    originalPreviewRetrying: false,
     resultUrl: '',
     patternUrl: '',
     colorStats: [],
@@ -290,6 +293,9 @@ Page(patternOp.withOwner({
   },
 
   onShow() {
+    if (this.data.originalPreviewRetrying && !this._resultOriginalRetry?.current()) {
+      this.setData({ originalPreviewRetrying: false });
+    }
     if (this._pendingSavedResultRoute) this._openSavedResultRoute(this._pendingSavedResultRoute);
     if (this.data.isHydrated && this.data.activeTab === 'result'
         && !this.data.resultRendered && !this.data.renderedResultUrl) {
@@ -391,6 +397,9 @@ Page(patternOp.withOwner({
       boxId: confirmedBoxId,
       historyId: wireId(meta.historyId),
       privateOriginal: meta.privateOriginal === true,
+      sourceHistoryId: wireId(meta.sourceHistoryId),
+      originalPreviewError: !!meta.privateOriginal && !ui.originalUrl,
+      originalPreviewVersion: 0, originalPreviewRetrying: false, mirroredOriginalUrl: '',
       draftId: wireId(meta.draftId),
       sourceType: meta.sourceType || 'LOCAL',
       isSaved: !!confirmedBoxId,
@@ -459,7 +468,7 @@ Page(patternOp.withOwner({
     }
 
     this._warmOriginalImage(ui.originalUrl || '');
-    if (meta.mirrorOn && ui.originalUrl) {
+    if (meta.mirrorOn && ui.originalUrl && !meta.privateOriginal) {
       // ui.originalUrl 已经是上传到 COS 的镜像后图片（干净 URL，无 imageMogr2 参数）
       const update = { mirroredOriginalUrl: ui.originalUrl };
       if (this.data.activeTab === 'original') {
@@ -742,12 +751,15 @@ Page(patternOp.withOwner({
         });
 
         const resolvedColorStats = urlColorStats ? JSON.parse(urlColorStats) : parsedColorPalette;
+        // For a private record the detail response is the only trusted origin.
+        const authorizedOriginal = data.privateOriginal ? (data.sourceUrl || '') : (urlOriginalUrl || data.sourceUrl || '');
         this._applyResultData({
           meta: {
             boxId: boxId || null,
             historyId: historyId || null,
             draftId: draftId || null,
             privateOriginal: data.privateOriginal === true,
+            sourceHistoryId: data.sourceHistoryId || (boxId ? data.historyId : null),
             sourceType,
             mirrorOn: this.data.mirrorOn
           },
@@ -765,8 +777,8 @@ Page(patternOp.withOwner({
             hasRgbData
           },
           ui: {
-            originalUrl: urlOriginalUrl || data.sourceUrl || '',
-            currentPreviewUrl: urlOriginalUrl || data.sourceUrl || '',
+            originalUrl: authorizedOriginal,
+            currentPreviewUrl: authorizedOriginal,
             activeTab,
             currentSize: gridSize,
             brandName: (data.brand || 'MARD').toUpperCase(),
@@ -1200,6 +1212,38 @@ Page(patternOp.withOwner({
     }
   },
 
+  onResultOriginalError(e) {
+    const d = this.data, attempt = (e && e.currentTarget && e.currentTarget.dataset) || {};
+    if (!d.isHydrated || d.activeTab !== 'original' || !d.currentPreviewUrl
+        || attempt.src !== d.currentPreviewUrl || Number(attempt.version) !== d.originalPreviewVersion
+        || Number(attempt.document) !== this._resultDocumentRevision || this._patternVisible === false) return;
+    this.setData({ originalPreviewError: true, currentPreviewUrl: '' });
+  },
+
+  async onRetryResultOriginal() {
+    const originalImage = require('../../utils/original-image');
+    const source = originalImage.savedSource(this.data);
+    if (!source || !this.data.privateOriginal || !this.data.originalPreviewError
+        || this.data.originalPreviewRetrying || this._patternVisible === false) return;
+    const owned = this._resultImageActionCurrent();
+    const job = { current: () => owned() && this._resultOriginalRetry === job };
+    this._resultOriginalRetry = job;
+    this.setData({ originalPreviewRetrying: true });
+    try {
+      const url = await originalImage.renew(this, source);
+      if (!job.current() || this.data.originalUrl !== source.original) return;
+      this.setData({ originalUrl: url, currentPreviewUrl: this.data.activeTab === 'original' ? url : '',
+        mirroredOriginalUrl: '', warmedOriginalUrl: '', originalPreviewError: false,
+        originalPreviewVersion: this.data.originalPreviewVersion + 1 });
+    } catch (error) {
+      if (job.current()) wx.showToast({ title: error && error.message === 'ORIGINAL_SOURCE_CHANGED'
+        ? '原图信息已变化，请重新打开图纸' : '原图暂不可用，请稍后重试', icon: 'none' });
+    } finally {
+      if (job.current()) this.setData({ originalPreviewRetrying: false });
+      if (this._resultOriginalRetry === job) this._resultOriginalRetry = null;
+    }
+  },
+
   _currentRasterEvent(e) {
     const data = e && e.currentTarget && e.currentTarget.dataset;
     if (!data || !this.data.isHydrated || this.data.showGeneratingOverlay
@@ -1520,6 +1564,11 @@ Page(patternOp.withOwner({
       this._ensureMirroredOriginalByCanvas(url, (result) => {
         if (result) {
           if (typeof done === 'function') done(result);
+          return;
+        }
+        if (this.data.privateOriginal || /[?#]/.test(url)) {
+          this._mirroredOriginalGenerating = false;
+          if (typeof done === 'function') done('');
           return;
         }
         // canvas 失败回退到 COS

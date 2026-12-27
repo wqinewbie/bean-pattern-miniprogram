@@ -123,18 +123,22 @@ function panelMethods(getImages, captureDocument = () => () => true) {
   return {
     onOpenSaveImages() {
       if (this._flowAlbumFlight || this.data.savingToAlbum) { this.setData({ showSaveImages: true, savingToAlbum: true }); return; }
-      this.setData({ showSaveImages: true, exportOriginal: false, exportEffect: true, exportCodes: true, exportError: '', albumSaveUnconfirmed: false });
+      const canExportOriginal = !!(this.data.originalUrl || this.data.originalImageUrl
+        || (this.data.privateOriginal && require('./original-image').savedSource(this.data)));
+      this.setData({ showSaveImages: true, canExportOriginal, exportOriginal: false, exportEffect: true, exportCodes: true, exportError: '', albumSaveUnconfirmed: false });
     },
     onCloseSaveImages() { if ((!this._flowAlbumFlight && !this.data.savingToAlbum) || this.data.albumSaveUnconfirmed) this.setData({ showSaveImages: false }); },
     onToggleExportImage(e) {
       const key = { original: 'exportOriginal', effect: 'exportEffect', codes: 'exportCodes' }[e.currentTarget.dataset.kind];
+      if (key === 'exportOriginal' && !this.data.canExportOriginal) return;
       if (key && !this._flowAlbumFlight && !this.data.savingToAlbum) this.setData({ [key]: !this.data[key] });
     },
     async onConfirmSaveImages() {
       if (this._flowAlbumFlight || this.data.savingToAlbum) return;
       const account = owner();
       if (!current(this, account)) return;
-      const selected = ['original', 'effect', 'codes'].filter((kind, i) => this.data[['exportOriginal', 'exportEffect', 'exportCodes'][i]]);
+      // Keep locally rendered images independent of the expiring original URL.
+      const selected = ['effect', 'codes', 'original'].filter((kind, i) => this.data[['exportEffect', 'exportCodes', 'exportOriginal'][i]]);
       if (!selected.length) { this.setData({ exportError: '请选择要保存的图片' }); return; }
       const sameDocument = captureDocument(this, selected);
       const aiGenerated = this.data.tempAiBeta === true || this.data.isExperiencePattern === true;
@@ -164,8 +168,19 @@ function panelMethods(getImages, captureDocument = () => () => true) {
       try {
         const images = await getImages(this, selected);
         for (const kind of selected) {
-          if (!images[kind]) throw new Error('IMAGE_NOT_READY');
-          await require('./save-image').saveImage(images[kind], valid, beforeNative, aiGenerated && kind !== 'original');
+          if (!valid()) throw new Error('OPERATION_CANCELLED');
+          let url = images[kind];
+          if (kind === 'original') {
+            try {
+              if (this.data.privateOriginal) url = await require('./original-image').forAlbum(this, url);
+              if (!url) throw new Error('ORIGINAL_UNAVAILABLE');
+            } catch (error) {
+              if (error && error.message === 'ORIGINAL_SOURCE_CHANGED') throw error;
+              throw new Error('ORIGINAL_UNAVAILABLE');
+            }
+          }
+          if (!url) throw new Error('IMAGE_NOT_READY');
+          await require('./save-image').saveImage(url, valid, beforeNative, aiGenerated && kind !== 'original');
           nativePending = false;
           clearNativeWait();
           completed++;
@@ -180,6 +195,10 @@ function panelMethods(getImages, captureDocument = () => () => true) {
       } catch (error) {
         if (current(this, account)) this.setData({ exportError: !sameDocument()
           ? (completed ? '已保存上一版的 ' + completed + ' 张图片。' : '') + '图纸已更新，请重新选择当前图片。'
+          : error && error.message === 'ORIGINAL_SOURCE_CHANGED'
+            ? (completed ? '已保存 ' + completed + ' 张。' : '') + '原图信息已变化，请重新打开图纸。'
+          : error && error.message === 'ORIGINAL_UNAVAILABLE'
+            ? (completed ? '已保存 ' + completed + ' 张。' : '') + '原图暂不可用，请稍后重试。'
           : error && error.message === 'AI_EXPORT_LABEL_FAILED'
             ? (completed ? '已保存 ' + completed + ' 张。' : '') + '其余图片未能写入 AI 标识，请重试。'
             : completed ? '已保存 ' + completed + ' 张，其余图片未保存。请检查相册权限后重试。'

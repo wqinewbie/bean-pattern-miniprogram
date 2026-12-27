@@ -2,7 +2,7 @@
 <view wx:if="{{showSaveImages}}" class="flow-sheet">
   <text class="flow-sheet-title">保存到相册</text>
   <text class="flow-sheet-copy">选好后依次保存到相册</text>
-  <view class="flow-export-choice {{exportOriginal ? 'flow-export-choice--selected' : ''}}" data-kind="original" bindtap="onToggleExportImage">{{exportOriginal ? '✓' : '○'}} 原图</view>
+  <view wx:if="{{canExportOriginal}}" class="flow-export-choice {{exportOriginal ? 'flow-export-choice--selected' : ''}}" data-kind="original" bindtap="onToggleExportImage">{{exportOriginal ? '✓' : '○'}} 原图</view>
   <view class="flow-export-choice {{exportEffect ? 'flow-export-choice--selected' : ''}}" data-kind="effect" bindtap="onToggleExportImage">{{exportEffect ? '✓' : '○'}} 效果图</view>
   <view class="flow-export-choice {{exportCodes ? 'flow-export-choice--selected' : ''}}" data-kind="codes" bindtap="onToggleExportImage">{{exportCodes ? '✓' : '○'}} 色号图</view>
   <text wx:if="{{exportError}}" class="flow-error">{{exportError}}</text>

@@ -47,7 +47,7 @@ function fixture(options = {}) {
     navigateTo: o => state.routes.push(o.url),
   };
   const sourceModules = new Set([
-    'utils/storage.js', 'utils/request.js', 'utils/pattern-operation.js', 'utils/account-identity.js', 'utils/pattern-recovery.js', 'utils/drawing-storage-codec.js', 'utils/flow-pattern-actions.js', 'utils/save-image.js',
+    'utils/storage.js', 'utils/request.js', 'utils/pattern-operation.js', 'utils/account-identity.js', 'utils/pattern-recovery.js', 'utils/drawing-storage-codec.js', 'utils/flow-pattern-actions.js', 'utils/original-image.js', 'utils/save-image.js',
     'utils/color-matcher.js', 'utils/material-color.js', 'utils/material-kits.js', 'utils/saved-thumbnail.js', 'utils/ai-beta.js', 'utils/style-credits.js', 'utils/flow-library.js', 'mixins/temp-beta-result.js', 'utils/canvas2d/HistoryManager.js',
     'utils/ai-export-label.js', 'utils/ai-export-png.js',
     'utils/draw-box-save.js', 'utils/draw-box-receipt.js', 'utils/pattern-canvas.js', 'utils/save-protocol.js', 'utils/save-protocol-storage.js', 'utils/trusted-box-save.js', 'utils/stable-pattern.js',
