@@ -76,8 +76,8 @@
       <text class="flow-summary">{{gridData.length ? gridData[0].length : currentSize}} × {{gridData.length || currentSize}} 格 · {{colorPalette.length}} 色 · {{totalBeads}} 颗</text>
       <text wx:if="{{isExperiencePattern}}" class="flow-notice">AI 生成体验版 · 结果仅供参考，可能与原图存在差异。</text>
       <view class="flow-small-actions" wx:if="{{hasPatternData}}">
-        <text bindtap="handleToggleEditMode">编辑图纸</text>
-        <text wx:if="{{boxId}}" bindtap="onRenameFlowPattern">重命名</text>
+        <text id="result-edit-pattern" role="button" bindtap="handleToggleEditMode">编辑图纸</text>
+        <text id="result-rename-pattern" wx:if="{{boxId}}" role="button" bindtap="onRenameFlowPattern">重命名</text>
       </view>
       <view wx:if="{{boxId && hasPatternData}}" class="flow-saved-location" bindtap="onManageFlowPatterns">✓ 已保存到我的图纸 · 点击查看</view>
       <text wx:if="{{flowSaveError}}" class="flow-error">{{flowSaveError}}</text>

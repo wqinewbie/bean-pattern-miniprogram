@@ -67,7 +67,10 @@ function createCropGesture(page, { selector, read, apply, valid = () => true }) 
     // A release can carry a newer position than the last touchmove. Finish
     // that gesture before rebasing a remaining finger as a one-finger drag.
     if (active && valid() && Array.isArray(event?.touches) && Array.isArray(event.changedTouches)
-        && event.changedTouches.length) {
+        && event.changedTouches.length
+        // Some input bridges report all lifted fingers at the viewport origin.
+        // That is outside this crop view. Keep the last move, including its zoom.
+        && !event.changedTouches.every(t => t && t.clientX === 0 && t.clientY === 0)) {
       const final = points({ touches: [...event.touches, ...event.changedTouches] });
       const ids = new Set(final.map(p => p.id));
       const sameFingers = final.length === active.start.length && ids.size === final.length

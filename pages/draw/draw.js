@@ -5765,6 +5765,7 @@ Page(patternOp.withOwner({
     const touch = (e.touches || []).find(point => point.identifier === drag.touchId);
     if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) return;
     const x = touch.clientX, y = touch.clientY;
+    drag.lastMove = { x, y };
     this.setData({ dragX: x, dragY: y });
     this._getColorAtPosition(x, y, color => {
       if (!this.data.isDraggingColor || !this._isColorDragCurrent(drag)
@@ -5783,12 +5784,18 @@ Page(patternOp.withOwner({
     if (!touch && (e.touches || []).some(point => point.identifier === drag.touchId)) return;
     if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) { this._clearColorDrag(); return; }
     const code = this.data.draggingColorCode;
+    const missing = touch.clientX === 0 && touch.clientY === 0;
+    const hover = this.data.dragTargetColor;
+    // A lost release coordinate can only offer a confirmation for a visible
+    // hover. Recheck the hit after layout changes. Never replace on release.
+    if (missing && (!drag.lastMove || !hover)) { this._clearColorDrag(); return; }
+    const x = missing ? drag.lastMove.x : touch.clientX;
+    const y = missing ? drag.lastMove.y : touch.clientY;
     this.setData({ isDraggingColor: false, disableColorScroll: false, draggingColor: '', draggingColorCode: '', dragTargetColor: '' });
-    // Hover feedback may still describe the preceding move. Hit-test the actual release.
-    this._getColorAtPosition(touch.clientX, touch.clientY, color => {
+    this._getColorAtPosition(x, y, color => {
       if (!this._isColorDragCurrent(drag)) return;
       const item = this.data.usedColors.find(c => c.hex === color);
-      if (!item || color === drag.color) { this._colorDrag = null; return; }
+      if (!item || color === drag.color || (missing && color !== hover)) { this._colorDrag = null; return; }
       this._askColorReplacement(drag, item, code);
     });
   },

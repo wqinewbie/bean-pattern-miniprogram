@@ -14,7 +14,7 @@ const { ensureProfileComplete } = require('../../utils/profile-guard');
 const { generatePatternName } = require('../../utils/name-helper');
 const { renderResult, experienceEffectLayout, renderExperienceEffect } = require('../../utils/canvas2d/renderers/resultRenderer');
 const { waitCanvas2dReady } = require('../../utils/canvas2d/controller');
-const { previewSize, resultExportSize, patternExportSize } = require('../../utils/canvas2d/size-strategies');
+const { previewSize, resultExportSize, patternBoardSize } = require('../../utils/canvas2d/size-strategies');
 const { showCapacityFullIfNeeded, showRequestErrorToast } = require('../../utils/capacity-toast');
 const { getWatermarkConfig } = require('../../utils/watermark-helper');
 const analytics = require('../../utils/analytics');
@@ -703,7 +703,7 @@ Page(patternOp.withOwner({
         const latest = await getWatermarkConfig(); check();
         const options = { maxCanvasSize: 4096, appName: latest.appName || this.data.appName,
           watermark: latest.watermarkConfig || this.data.watermarkConfig, aiGenerated: this.data.isExperiencePattern === true };
-        const board = patternExportSize(document.size);
+        const board = patternBoardSize(document.grid.length, document.grid[0].length);
         const layout = drawPatternWithAxes(ctx,document.grid,document.palette,document.size,board,options);
         width=layout.totalWidth; height=layout.totalHeight; resize(width,height);
         drawPatternWithAxes(ctx,document.grid,document.palette,document.size,board,options);

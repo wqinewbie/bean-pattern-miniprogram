@@ -27,7 +27,9 @@ function previewSize(viewportWidth) {
  */
 function patternBoardSize(gridRows, gridCols) {
   var maxDim = Math.max(Number(gridRows) || 0, Number(gridCols) || 0);
-  return Math.min(Math.max(1, maxDim) * PATTERN_CELL_FACTOR, MAX_PATTERN_BOARD);
+  // Keep legends readable on very small grids without allocating a fixed 4K
+  // square on every library preview. Result, AI and reopen share this rule.
+  return Math.min(Math.max(1024, maxDim * PATTERN_CELL_FACTOR), MAX_PATTERN_BOARD);
 }
 
 /**
