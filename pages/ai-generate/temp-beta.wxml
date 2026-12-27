@@ -66,7 +66,7 @@
   </view>
   <text class="beta-small flow-preview-note">AI 生成体验版，结果仅供参考，可能与原图存在差异。</text>
   <view class="flow-processing-note">
-    <text class="beta-small">点击生成，即同意上传并处理您有权使用的图片，结果保存到“我的图纸”。</text>
+    <text class="beta-small">只选择您有权使用的图片。点击生成时上传，重新确认用量时可能再次上传。生成结果保存在“我的图纸”。</text>
     <text class="flow-text-action" id="ai-processing-details" bindtap="onProcessingDetails">图片处理说明{{showProcessingDetails ? ' ⌃' : ' ›'}}</text>
     <view wx:if="{{showProcessingDetails}}" class="flow-processing-details">
       <text class="beta-small">图片接收方：{{processingRecipient || '选择风格后显示'}}；处理地区：{{processingRegion === 'CN' ? '中国境内' : (overseasRequired ? '境外' : '暂未读取')}}。</text>
@@ -78,12 +78,12 @@
   </view>
   <view class="flow-primary-bar">
     <view wx:if="{{uploadedImage && sessionReady && availability.available && processingRecipient && !submissionUncertain && !submittedTaskReady && !paidSubmissionRecovery && !creditError && !capacityFull && !availability.settlementLimitReached}}" class="beta-small flow-use-notice">
-      <text>点击生成即同意上传至{{processingRecipient}}处理。</text>
+      <text>{{capacityError ? '本次只检查图纸空间，不上传图片。' : (quoteError ? '点击重新确认即同意必要时再次上传至' + processingRecipient + '。本次不生成。' : '点击生成即同意上传至' + processingRecipient + '处理。')}}</text>
       <block wx:if="{{creditWallet && !walletError && creditWallet.billingMode === availability.billingMode}}">
         <text id="ai-pass-balance" wx:if="{{availability.billingMode === 'AI_PASS'}}" class="flow-available flow-available-link" role="button" bindtap="onCreditCenter" aria-label="查看次数与订单">可用 {{creditWallet.availableCredits}} 次 ›</text>
         <text wx:else class="flow-available">可用 {{creditWallet.availableCredits}} {{creditWallet.unitName}}</text>
       </block>
-      <view wx:if="{{availability.billingMode === 'AI_PASS'}}">预占 1 次，参考图成功后扣次，确认失败解除预占。</view>
+      <view wx:if="{{availability.billingMode === 'AI_PASS'}}">提交生成时预占 1 次，参考图成功后扣次，确认失败解除预占。</view>
     </view>
     <text wx:if="{{betaError || styleError || availabilityError || walletError || quoteError || creditError || capacityError}}" class="beta-small">操作未完成，请查看上方提示。</text>
     <text wx:elif="{{quoteNotice}}" class="beta-small">{{quoteNotice}}</text>
