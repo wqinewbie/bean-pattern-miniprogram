@@ -7,4 +7,4 @@ const envConfig = {
 };
 
 // The release uses the HTTPS beta host. AI access and checkout require server capabilities.
-module.exports = { ...envConfig[ENV], ISOLATED_SAVE_PROTOCOL: true, RELEASE_ID: 'rc-20261227.1' };
+module.exports = { ...envConfig[ENV], ISOLATED_SAVE_PROTOCOL: true, RELEASE_ID: 'rc-20261227.2' };

@@ -1,4 +1,4 @@
-# 拼豆小程序候选 rc-20261227.1
+# 拼豆小程序候选 rc-20261227.2
 
 使用支持 Node Test Runner 文件匹配和超时设置的 Node.js 22 或更高版本，执行 `npm test`。跨层测试需先在对应后端检出目录运行 Maven 测试，再运行 `npm run test:e2e -- --backend ../bean-pattern-backend`。脚本在本机回环启动隔离的 H2 服务，结束后关闭。单元测试及开发者工具测试的结论分别记录。
 

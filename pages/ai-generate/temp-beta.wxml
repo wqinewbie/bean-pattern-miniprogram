@@ -11,7 +11,7 @@
     <view wx:if="{{capacityError}}" class="flow-inline-error"><text>{{capacityError}}</text><text id="ai-capacity-library" wx:if="{{capacityFull}}" class="flow-text-action" bindtap="onBetaPatterns">整理我的图纸 ›</text></view>
     <view wx:if="{{styleError}}" class="flow-inline-error"><text>{{styleError}}</text><text id="ai-style-retry" class="flow-text-action" bindtap="loadStyleCatalog">重试读取风格</text></view>
     <view wx:if="{{availabilityError}}" class="flow-inline-error"><text>{{availabilityError}}</text><text id="ai-availability-retry" class="flow-text-action" bindtap="loadBetaAvailability">重试读取体验状态</text></view>
-    <view wx:if="{{catalogLoaded && availability.requiresQuote && !(styleCatalog.enabled && (styleCatalog.styles.length > 1 || selectedStyle.enabled))}}" class="flow-inline-error"><text>暂未读取可用风格和生成用量。</text><text class="flow-text-action" bindtap="loadStyleCatalog">重试读取风格</text></view>
+    <view wx:if="{{catalogLoaded && availability.available && availability.requiresQuote && !(styleCatalog.enabled && (styleCatalog.styles.length > 1 || selectedStyle.enabled))}}" class="flow-inline-error"><text>暂未读取可用风格和生成用量。</text><text class="flow-text-action" bindtap="loadStyleCatalog">重试读取风格</text></view>
     <view wx:if="{{availability.settlementLimitReached}}" class="flow-inline-error">
       <text>任务扣次正在核对，暂不接受新任务。请先查看原任务，勿重复提交。</text>
       <text class="flow-text-action" bindtap="loadBetaAvailability">刷新状态</text>
@@ -20,7 +20,7 @@
       <text>有 {{availability.pendingSettlementCount}} 个任务扣次待核对，已预留的用量暂时冻结。</text>
       <text class="flow-text-action" bindtap="onBetaPatterns">查看原任务</text>
     </view>
-    <text wx:if="{{availability && !availability.available}}" class="flow-quote-status">当前账号暂不可用，或限量体验暂未开放。</text>
+    <text wx:if="{{availability && !availability.available}}" class="flow-quote-status">AI 生成暂未对当前账号开放。可先用「直接转图」，已有任务请到「我的图纸」查看。</text>
     <view wx:if="{{walletError && !creditError}}" class="flow-inline-error"><text>余额暂未读取，请刷新后确认。</text><text id="ai-wallet-retry" class="flow-text-action" bindtap="onRefreshCredits">{{creditRefreshLoading ? '读取中…' : '刷新余额'}}</text></view>
     <text wx:if="{{quoteNotice}}" class="flow-quote-status">{{quoteNotice}}</text>
     <view wx:if="{{quoteError}}" class="flow-inline-error"><text>{{quoteError}}</text><text wx:if="{{!capacityError}}" id="ai-retry-quote" class="flow-text-action" bindtap="onRetryQuote">重新确认用量</text></view>
@@ -50,7 +50,7 @@
   </view>
   <block wx:if="{{workbenchMode === 'direct'}}"><include src="../convert/direct-panel.wxml" /></block>
   <block wx:if="{{workbenchMode === 'ai' && !toolsOnlyRelease}}">
-  <view class="beta-card flow-style-card">
+  <view wx:if="{{!availability || availability.available}}" class="beta-card flow-style-card">
     <view class="flow-heading-row"><text class="beta-heading">生成确认</text><text wx:if="{{creditWallet && availability && creditWallet.billingMode === availability.billingMode}}" class="beta-small">可用 {{creditWallet.availableCredits}} {{creditWallet.unitName}}</text></view>
     <view wx:if="{{styleCatalog.enabled && styleCatalog.styles.length > 1}}" class="beta-styles">
       <button wx:for="{{styleCatalog.styles}}" wx:key="styleKey" class="beta-style {{styleKey === item.styleKey ? 'beta-selected' : ''}}" data-style="{{item.styleKey}}" disabled="{{isGenerating || submissionUncertain || submittedTaskReady || !item.enabled}}" bindtap="onBetaStyle">
@@ -60,7 +60,7 @@
       </button>
     </view>
     <text wx:elif="{{styleCatalog.enabled && selectedStyle.enabled}}" class="beta-small">按原图生成 AI 设计预览 · {{selectedStyle.credits}} {{selectedStyle.unitName || '积分'}}</text>
-    <text wx:elif="{{catalogLoaded && !availability.requiresQuote}}" class="beta-small">当前使用默认风格，今日剩余 {{magicCount}} 次体验。</text>
+    <text wx:elif="{{catalogLoaded && availability.available && !availability.requiresQuote}}" class="beta-small">当前使用默认风格，今日剩余 {{magicCount}} 次体验。</text>
     <text wx:elif="{{!sessionReady}}" class="beta-small">登录后查看可用风格和余额。</text>
     <text wx:elif="{{!catalogLoaded && !styleError}}" class="beta-small">正在读取可用风格…</text>
   </view>
