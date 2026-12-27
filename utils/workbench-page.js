@@ -8,10 +8,16 @@ const { hasSession } = require('./profile-guard');
 const { isLocalImagePath } = require('./workbench-source');
 const AI_CLOSED_NOTICE = 'AI 生成尚未开放，可以直接转图或使用空白画板。';
 
+// The three selectors bind before onLoad. Seed their labels and option lists
+// from the same defaults as the controller without sharing mutable state.
+function newDirectData() {
+  return JSON.parse(JSON.stringify(direct.data));
+}
+
 // Keep the existing direct controller in its own data namespace. AI submission
 // continues to use the established mixin; mode switches only change local UI.
 function attachDirect(host) {
-  const controller = { ...direct, data: JSON.parse(JSON.stringify(direct.data)), _workbenchHost: host };
+  const controller = { ...direct, data: newDirectData(), _workbenchHost: host };
   controller.setData = (patch, done) => {
     Object.assign(controller.data, patch);
     const update = {};
@@ -31,7 +37,7 @@ function attachDirect(host) {
 
 const base = withTempBeta({
   ...crop,
-  data: { workbenchMode: 'direct', workbenchNotice: '', direct: {},
+  data: { workbenchMode: 'direct', workbenchNotice: '', direct: newDirectData(),
     adjustX: 0, adjustY: 0, adjustScale: 1, adjustBaseW: 0, adjustBaseH: 0,
     adjustLeft: 0, adjustTop: 0, adjustBoxPx: 300, previewBoxPx: 1024 },
   noop() {},
